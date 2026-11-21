@@ -10,6 +10,7 @@ This SDLC workflow provides a structured approach to software development with i
 - **Jira-first**: All requirements and tracking in Jira
 - **Git-centric**: Feature branches, clean commits, pull requests
 - **Quality-focused**: Testing, review, and reconciliation built-in
+- **Observable by default**: Every change emits structured logs per [the structured logging standard](../sdlc/standards/structured-logging.md), planned in `01`/`03`, checked in `03`/`04`/`06`, documented in `05`
 - **Flexible**: Use only the skills you need for each task
 - **Automatable**: `/00-run-sdlc` chains the skills with an on-disk state file, stopping before merge by default
 
@@ -667,8 +668,25 @@ The one exception to "no scripts" is the shipped, tested pipeline script below. 
 | `state advance <KEY> NN` | Marking a stage done, starting the next one (`06` hands to `07` only with `--until 07`), the **Finished** announcement |
 | `state halt <KEY> NN --reason "…" [--advisory-diff file]` | Marking a stage failed and the **Halted** announcement |
 | `state note <KEY> "…"` | Appending to `notes` |
+| `logging check <repo-path> [--base main]` | Spotting unstructured logging by eye: flags `console-call`, `print-call`, `interpolated-message` and `secret-field` in the lines the branch adds, and reports the repo's logger |
 
 The script owns `stages`, `current_stage`, `halted`, `completed_at` and `notes`. Skills edit only `repos`, `jira` and `pr_template`, with the `Edit` tool. Set `SDLC_NO_SAY=1` to silence the spoken announcements. Tests: `tests/test_sdlc_cli.py`.
+
+---
+
+## Structured logging standard
+
+Structured logging is a default tenet of this SDLC: the application code the skills change must emit JSON log events with stable `event` names, bound context, correlation IDs and no secrets, so it is ready for log pipelines and OpenTelemetry backends. The rules live in one place, [`.claude/sdlc/standards/structured-logging.md`](../sdlc/standards/structured-logging.md), shipped with the pipeline script, so `install.py` makes it available in every project.
+
+| Stage | What it does with the standard |
+| --- | --- |
+| `01` | Assesses the existing logger and correlation, and lists planned log events in the report |
+| `03` | Designs an Observability plan (event table), implements it, asserts key events in tests, and runs `logging check` (blocking; halts if findings remain) |
+| `04` | Runs `logging check` (findings → not ready) and reconciles planned vs emitted events (missing → condition) |
+| `05` | Adds an Observability section and checklist item to the PR |
+| `06` | Reviews the **Observability (Must Fix)** category, treats secrets in logs as critical, and treats `logging check` findings as a failing check |
+
+Intentional terminal output (CLIs, scripts) is marked `// sdlc-logging: allow` or `# sdlc-logging: allow`.
 
 ---
 
@@ -779,6 +797,12 @@ A: Removed in favor of Jira-first approach. Task details now fetched directly fr
 ---
 
 ## Change Log
+
+### 2026-11-21 - Structured Logging Tenet
+- ✅ Added `.claude/sdlc/standards/structured-logging.md`: reuse-first logger rule, defaults per stack (pino, react-native-logs, structlog), required fields, levels, what must be logged, redaction, OpenTelemetry alignment, testing
+- ✅ Added `sdlc.py logging check`, which flags unstructured log calls in a branch's added lines and detects the repo's logger
+- ✅ `01` plans log events, `03` implements and gates on the check, `04` reconciles planned vs emitted events, `05` documents them in the PR, `06` reviews an Observability (Must Fix) category
+- ✅ Tests in `tests/test_sdlc_cli.py`, `tests/test_skill_contracts.py` and `tests/test_install.py`
 
 ### 2026-11-20 - Pipeline Script (state machine)
 - ✅ Added `.claude/sdlc/sdlc.py` with `state init/status/resume/reset/locate/advance/halt/note`. The agent no longer hand-edits stage bookkeeping, works out the next skill, or writes timestamps

@@ -101,6 +101,11 @@ Evaluates:
   - Breaking changes
   - Performance concerns
   - Security considerations
+- **Observability** (structured logging is a default tenet of this SDLC; read `.claude/sdlc/standards/structured-logging.md`):
+  - Which logger each repo already uses and whether it emits JSON (`python3 -I .claude/sdlc/sdlc.py logging check <repo-path>` prints it as `logger`, or `null`)
+  - How request/correlation IDs and trace context flow today, if at all
+  - The log events the change should emit (boundaries, outbound calls, state changes, handled errors), named `domain.entity.action`
+  - If no logger exists, flag "logger bootstrap" as an architectural decision
 
 ### 4. Scope Clarification
 
@@ -154,6 +159,16 @@ Generates and posts to Jira using the Atlassian MCP server:
 - External APIs: [LIST]
 - New libraries needed: [LIST]
 - Configuration changes: [LIST]
+
+#### Observability
+
+- Logger: [library and output format per repo, or "none, bootstrap needed"]
+- Correlation: [how request_id / trace_id propagate, or "not yet"]
+- Planned log events:
+
+| Event | Level | Key fields | Emitted when |
+| ----- | ----- | ---------- | ------------ |
+| `[domain.entity.action]` | [info/warn/error] | [fields] | [trigger] |
 
 ### Complexity Assessment
 

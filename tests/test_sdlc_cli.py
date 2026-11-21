@@ -272,5 +272,90 @@ class StatusResetNoteTests(CliCase):
         self.assertEqual(sorted(p.name for p in self.state_path.parent.iterdir()), [f"{KEY}.json"])
 
 
+class LoggingCheckTests(CliCase):
+    """``logging check`` on a throwaway application repo with a feature branch."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.root / "app"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.write("src/existing.ts", "console.log('legacy output');\n")
+        self.write("package.json", json.dumps({"dependencies": {"pino": "^9.0.0"}}))
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+        self.git("checkout", "-q", "-b", "feature")
+
+    def git(self, *args):
+        env = {**self.env, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
+               "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        subprocess.run(["git", "-C", str(self.repo), *args], env=env, check=True, capture_output=True)
+
+    def write(self, rel, text):
+        path = self.repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def check(self, expect):
+        return self.run_cli("logging", "check", str(self.repo), "--base", "main", expect=expect)
+
+    def rules(self, out):
+        return sorted((f["file"], f["line"], f["rule"]) for f in out["findings"])
+
+    def test_clean_structured_change_passes_and_detects_the_logger(self):
+        self.write("src/orders.ts",
+                   "export function create(logger, id) {\n"
+                   "  logger.info({ event: 'order.created', order_id: id }, 'Order created');\n"
+                   "}\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "feature")
+        out = self.check(0)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["findings"], [])
+        self.assertEqual(out["logger"], {"name": "pino", "source": "package.json"})
+        self.assertEqual(out["files_scanned"], 1)
+
+    def test_flags_only_added_lines_including_uncommitted_and_untracked(self):
+        self.write("src/existing.ts", "console.log('legacy output');\nconsole.error('new');\n")
+        self.git("commit", "-q", "-am", "edit")
+        self.write("src/svc.ts", "const x = 1;\nlogger.warn(`Retry ${n} for ${id}`);\n")  # untracked
+        self.write("app/jobs.py",
+                   "print('hello')\n"
+                   "logger.info(f'job {job_id} done')\n"
+                   "log.error('failed for ' + user)\n"
+                   "self.logger.info('x %s' % y)\n"
+                   "logger.info('Token refreshed', extra={'token': tok})\n")
+        out = self.check(1)
+        self.assertFalse(out["ok"])
+        self.assertEqual(self.rules(out), [
+            ("app/jobs.py", 1, "print-call"),
+            ("app/jobs.py", 2, "interpolated-message"),
+            ("app/jobs.py", 3, "interpolated-message"),
+            ("app/jobs.py", 4, "interpolated-message"),
+            ("app/jobs.py", 5, "secret-field"),
+            ("src/existing.ts", 2, "console-call"),
+            ("src/svc.ts", 2, "interpolated-message"),
+        ])
+        self.assertEqual(out["counts"]["interpolated-message"], 4)
+        self.assertIn("reason", out)
+
+    def test_allow_marker_tests_and_message_text_are_not_flagged(self):
+        self.write("src/cli.ts", "console.log(table); // sdlc-logging: allow\n")
+        self.write("src/orders.test.ts", "console.log('debug in a test');\n")
+        self.write("tests/test_jobs.py", "print('fixture')\n")
+        self.write("app/auth.py", "logger.info('Password reset requested', user_id=uid)\n")
+        self.write("README.md", "console.log('docs')\n")
+        self.assertEqual(self.check(0)["findings"], [])
+
+    def test_python_logger_detection_and_bad_inputs(self):
+        (self.repo / "package.json").unlink()
+        self.write("requirements.txt", "flask==3.0\nstructlog>=24.1\n")
+        self.assertEqual(self.check(0)["logger"], {"name": "structlog", "source": "requirements.txt"})
+        self.assertIn("--base", self.run_cli("logging", "check", str(self.repo), "--base", "nope", expect=1)["reason"])
+        self.run_cli("logging", "check", str(self.root / "missing"), expect=1)
+        self.run_cli("logging", "check", expect=2)
+
+
 if __name__ == "__main__":
     unittest.main()

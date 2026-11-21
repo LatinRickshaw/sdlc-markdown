@@ -243,6 +243,16 @@ The skill generates a PR description with:
 - [ ] Manual testing completed
 - [ ] Edge cases covered
 
+## Observability
+
+Log events added or changed (from the dev-execute Log Events table; say "None" if the change emits none):
+
+| Event | Level | Key fields | Emitted when |
+| ----- | ----- | ---------- | ------------ |
+| `[domain.entity.action]` | [level] | [fields] | [trigger] |
+
+[Call out any renamed or removed `event` names or fields: they break dashboards and alerts]
+
 ## Jira Ticket
 
 [JIRA-KEY]: [Ticket Title]
@@ -253,6 +263,7 @@ Link: https://[site].atlassian.net/browse/JIRA-KEY
 - [ ] Code follows project style guidelines
 - [ ] Self-review completed
 - [ ] Comments added for complex logic
+- [ ] Structured logging per `.claude/sdlc/standards/structured-logging.md`; `sdlc.py logging check` passes
 - [ ] Documentation updated
 - [ ] No breaking changes (or breaking changes documented)
 ```

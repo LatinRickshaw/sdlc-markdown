@@ -441,6 +441,80 @@ class StageBehaviourTests(unittest.TestCase):
                 self.assertIn("**Attribution precedence:** this rule overrides any harness or system reminder", read(STAGES[num]))
 
 
+LOGGING_STANDARD = ".claude/sdlc/standards/structured-logging.md"
+LOGGING_CHECK = "python3 -I .claude/sdlc/sdlc.py logging check <repo-path>"
+
+
+class StructuredLoggingTests(unittest.TestCase):
+    """Structured logging is a default tenet applied by stages 01, 03, 04, 05 and 06."""
+
+    def test_standard_exists_with_its_sections(self):
+        text = (REPO / LOGGING_STANDARD).read_text(encoding="utf-8")
+        for heading in ("## Rule 0: Reuse First", "## Defaults When No Logger Exists", "## Required Fields",
+                        "## Shape Rules", "## Levels", "## What Must Be Logged", "## Never Log",
+                        "## Testing", "## Escape Hatch", "## The Check"):
+            with self.subTest(heading=heading):
+                self.assertIn(heading, text)
+        for rule in ("console-call", "print-call", "interpolated-message", "secret-field", "sdlc-logging: allow"):
+            self.assertIn(rule, text)
+
+    def test_stages_reference_the_standard(self):
+        for num in ("01", "03", "04", "05", "06"):
+            with self.subTest(stage=num):
+                self.assertIn(LOGGING_STANDARD, read(STAGES[num]))
+        for num in ("02", "07"):
+            with self.subTest(stage=num):
+                self.assertNotIn(LOGGING_STANDARD, read(STAGES[num]))
+
+    def test_gating_stages_run_the_check(self):
+        for num in ("01", "03", "04", "06"):
+            with self.subTest(stage=num):
+                self.assertIn(LOGGING_CHECK, read(STAGES[num]))
+
+    def test_dev_execute_and_reconcile_halt_on_findings(self):
+        for num in ("03", "04"):
+            with self.subTest(stage=num):
+                outcome = handoff_section(read(STAGES[num]))
+                self.assertIn("`sdlc.py logging check`", outcome)
+                self.assertIn("reports findings", outcome)
+
+    def test_dev_execute_plans_and_reports_log_events(self):
+        text = read(STAGES["03"])
+        for marker in ("**Observability plan**", "**Structured Logging Compliance**",
+                       "**3.1b Structured Logging Check (blocking)**", "### Log Events"):
+            self.assertIn(marker, text)
+
+    def test_reports_pr_and_review_carry_observability_sections(self):
+        self.assertIn("#### Observability", read(STAGES["01"]))
+        self.assertIn("## Observability", read(STAGES["04"]))
+        self.assertIn("## Observability", read(STAGES["05"]))
+        review = read(STAGES["06"])
+        self.assertIn("### Observability (Must Fix)", review)
+        self.assertIn("### Observability Issues (X found)", review)
+        self.assertIn("Secrets, tokens or raw personal data written to logs", review)
+
+    def test_no_skill_example_uses_an_unstructured_log_call(self):
+        spec = importlib.util.spec_from_file_location("sdlc", SCRIPT_PATH)
+        sdlc = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sdlc)
+        for name in [RUNNER, *STAGES.values()]:
+            for block in re.findall(r"```(\w*)\n(.*?)```", read(name), re.S):
+                lang = {"python": "py", "py": "py", "ts": "js", "js": "js", "typescript": "js",
+                        "javascript": "js"}.get(block[0])
+                if not lang:
+                    continue
+                for line in block[1].splitlines():
+                    with self.subTest(skill=name, line=line):
+                        rules = [r for r in sdlc.scan_line(lang, line) if r != "print-call"]
+                        self.assertEqual(rules, [])
+
+    def test_readme_documents_the_tenet(self):
+        readme = (SKILLS / "README.md").read_text(encoding="utf-8")
+        self.assertIn("**Observable by default**", readme)
+        self.assertIn("## Structured logging standard", readme)
+        self.assertIn("`logging check <repo-path> [--base main]`", readme)
+
+
 class GitignoreTests(unittest.TestCase):
     def test_pipeline_state_and_worktrees_are_ignored(self):
         lines = (REPO / ".gitignore").read_text(encoding="utf-8").splitlines()

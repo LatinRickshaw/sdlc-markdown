@@ -89,6 +89,15 @@ Matches ticket requirements against actual work:
 - Architectural decisions made
 - Technical debt introduced or resolved
 
+**Observability** (per `.claude/sdlc/standards/structured-logging.md`):
+
+- Run `python3 -I .claude/sdlc/sdlc.py logging check <repo-path> --base main` for each repo with changes. Any finding means **Ready for PR: No**
+- Compare the planned log events (investigation report / dev-execute Observability plan) with the log calls in the diff:
+  - ✅ Planned and emitted
+  - ❌ Planned but missing → a condition for **Ready for PR: With conditions**
+  - ➕ Emitted but not planned (fine if it follows the standard; list it)
+- New boundaries, outbound calls or handled errors in the diff that emit no event → treat as missing
+
 ### 4. Generate Reconciliation Report
 
 Creates detailed report:
@@ -157,6 +166,16 @@ Creates detailed report:
 - **Lines of code**: +XXX / -YYY
 - **Test coverage**: XX tests (estimated YY% coverage)
 - **Architectural decisions**: N documented in code comments
+
+## Observability
+
+- **Logger**: [library per repo]
+- **`logging check`**: [✅ clean / ❌ N findings] per repo
+- **Log events**: X/Y planned events emitted
+
+| Event | Status | Where |
+| ----- | ------ | ----- |
+| `[domain.entity.action]` | ✅ emitted / ❌ missing / ➕ unplanned | [file:line] |
 
 ## Divergence Analysis
 
@@ -396,6 +415,7 @@ State the recommended next step for the user's reference, then stop completely.
 This stage **halts** the pipeline if any of these occurred:
 
 - The reconciliation report says **Ready for PR: No**
+- `sdlc.py logging check` reports findings in any repo
 
 > **Ready for PR: With conditions** continues; record each condition with `python3 -I .claude/sdlc/sdlc.py state note <JIRA-KEY> "<condition>"` (one call per condition) so it appears in the pipeline summary, then advance.
 

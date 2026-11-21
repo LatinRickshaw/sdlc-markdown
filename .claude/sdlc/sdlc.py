@@ -11,6 +11,10 @@ Run it from the project root (the directory the Claude session started in):
     python3 -I .claude/sdlc/sdlc.py state locate SOC-15 --stage 03
     python3 -I .claude/sdlc/sdlc.py state advance SOC-15 03
     python3 -I .claude/sdlc/sdlc.py state halt SOC-15 03 --reason "2 tests still failing"
+    python3 -I .claude/sdlc/sdlc.py logging check ./api --base main
+
+``logging check`` flags unstructured log calls in the lines a branch adds to an
+application repo (see ``.claude/sdlc/standards/structured-logging.md``).
 
 ``state`` owns the pipeline state file ``.sdlc/<JIRA-KEY>.json``: creating it,
 validating chained mode, advancing or halting a stage, and the Finished /
@@ -422,6 +426,160 @@ def cmd_note(args: argparse.Namespace) -> int:
     return emit({"ok": True, "file": str(path), "notes": state["notes"]})
 
 
+# -- logging subcommands ----------------------------------------------------
+#
+# Enforces the deterministic part of .claude/sdlc/standards/structured-logging.md
+# on the lines a branch adds to an application repo.
+
+JS_EXTS = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"}
+PY_EXTS = {".py"}
+TEST_PATH_RE = re.compile(
+    r"(^|/)(__tests__|__mocks__|tests?|e2e|spec)/"
+    r"|\.(test|spec|e2e)\.[cm]?[jt]sx?$"
+    r"|(^|/)test_[^/]*\.py$|_test\.py$|(^|/)conftest\.py$"
+)
+ALLOW_MARKER = "sdlc-logging: allow"
+CONSOLE_RE = re.compile(r"\bconsole\.(log|info|warn|error|debug)\s*\(")
+PRINT_RE = re.compile(r"(?<![\w.])print\s*\(")
+LOG_LEVELS = "trace|debug|info|warn|warning|error|exception|critical|fatal"
+LOGGER_CALL_RE = re.compile(
+    r"\b(?:[A-Za-z_$][\w$]*\.)?(?:logger|log|logging|LOGGER|LOG|[a-z][\w$]*Logger)\."
+    rf"(?:{LOG_LEVELS})\s*\((?P<args>.*)$"
+)
+INTERPOLATION_RES = (
+    re.compile(r"`[^`]*\$\{"),                     # JS template literal with ${...}
+    re.compile(r"(?<![\w])(?:[rRbB]?[fF]|[fF][rR])[\"']"),  # Python f-string
+    re.compile(r"\.format\s*\("),                  # str.format
+    re.compile(r"[\"']\s*%\s*[\w(\[{]"),           # "..." % value
+    re.compile(r"[\"'`]\s*\+|\+\s*[\"'`]"),        # string concatenation
+)
+STRING_LITERAL_RE = re.compile(r"`(?:\\.|[^`\\])*`|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'")
+SECRET_WORDS = (r"(?:password|passwd|secret|client_?secret|[a-z_]*token|authorization"
+                r"|api_?key|apikey|private_?key|cookie)")
+SECRET_RE = re.compile(rf"\b{SECRET_WORDS}\b", re.IGNORECASE)
+SECRET_KEY_RE = re.compile(rf"[\"'`]{SECRET_WORDS}[\"'`]\s*:", re.IGNORECASE)
+HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+JS_LOGGERS = ("pino", "winston", "bunyan", "react-native-logs", "loglevel", "consola", "log4js", "roarr", "tslog")
+PY_LOGGERS = ("structlog", "loguru", "python-json-logger")
+
+
+def git(repo: Path, *args: str) -> str:
+    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
+                          text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0:
+        raise Refused(f"git {' '.join(args)} failed: {one_line(proc.stderr) or proc.returncode}")
+    return proc.stdout
+
+
+def added_lines(repo: Path, base: str) -> Iterator[Tuple[str, int, str]]:
+    """``(path, line_number, text)`` for every line added since ``base``.
+
+    Compares the merge base of ``base`` and HEAD with the working tree, so
+    committed and uncommitted changes are both covered; untracked files count
+    as wholly added.
+    """
+    merge_base = git(repo, "merge-base", base, "HEAD").strip()
+    diff = git(repo, "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-renames", merge_base)
+    path, line_no = None, 0
+    for raw in diff.splitlines():
+        if raw.startswith("+++ "):
+            target = raw[4:]
+            path = target[2:] if target.startswith("b/") else None
+        elif raw.startswith("@@"):
+            match = HUNK_RE.match(raw)
+            line_no = int(match.group(1)) if match else 0
+        elif raw.startswith("+") and path is not None:
+            yield path, line_no, raw[1:]
+            line_no += 1
+    for name in git(repo, "ls-files", "--others", "--exclude-standard", "-z").split("\0"):
+        if not name or Path(name).suffix not in JS_EXTS | PY_EXTS:
+            continue
+        try:
+            text = (repo / name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for i, line in enumerate(text.splitlines(), 1):
+            yield name, i, line
+
+
+def scan_line(lang: str, text: str) -> List[str]:
+    """The logging rules ``text`` breaks (see the standard's "The Check")."""
+    rules = []
+    if lang == "js" and CONSOLE_RE.search(text):
+        rules.append("console-call")
+    if lang == "py" and PRINT_RE.search(text):
+        rules.append("print-call")
+    call = LOGGER_CALL_RE.search(text)
+    if call:
+        args = call.group("args")
+        if any(rx.search(args) for rx in INTERPOLATION_RES):
+            rules.append("interpolated-message")
+        # Bare identifiers and keyword args outside string literals, or quoted
+        # dict keys ({'token': ...}); message text such as 'Token refreshed' is fine.
+        if SECRET_RE.search(STRING_LITERAL_RE.sub("''", args)) or SECRET_KEY_RE.search(args):
+            rules.append("secret-field")
+    return rules
+
+
+def detect_logger(repo: Path) -> Optional[dict]:
+    pkg = repo / "package.json"
+    if pkg.is_file():
+        try:
+            data = json.loads(pkg.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        deps = {}
+        for section in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+            if isinstance(data.get(section), dict):
+                deps.update(data[section])
+        for name in JS_LOGGERS:
+            if name in deps:
+                return {"name": name, "source": "package.json"}
+    for manifest in [repo / "pyproject.toml", *sorted(repo.glob("requirements*.txt"))]:
+        if not manifest.is_file():
+            continue
+        text = manifest.read_text(encoding="utf-8", errors="replace")
+        for name in PY_LOGGERS:
+            if re.search(rf"(?im)^\s*[\"']?{re.escape(name)}\b", text):
+                return {"name": name, "source": manifest.name}
+    return None
+
+
+def cmd_logging_check(args: argparse.Namespace) -> int:
+    repo = Path(args.repo).resolve()
+    if not repo.is_dir():
+        raise Refused(f"{args.repo}: not a directory")
+    repo = Path(git(repo, "rev-parse", "--show-toplevel").strip())
+    try:
+        git(repo, "rev-parse", "--verify", "--quiet", f"{args.base}^{{commit}}")
+    except Refused:
+        raise Refused(f"--base {args.base!r} is not a branch or commit in {repo}", repo=str(repo))
+    findings, files = [], set()
+    for path, line_no, text in added_lines(repo, args.base):
+        suffix = Path(path).suffix
+        lang = "js" if suffix in JS_EXTS else "py" if suffix in PY_EXTS else None
+        if lang is None or TEST_PATH_RE.search(path):
+            continue
+        files.add(path)
+        if ALLOW_MARKER in text:
+            continue
+        for rule in scan_line(lang, text):
+            findings.append({"file": path, "line": line_no, "rule": rule, "text": text.strip()[:200]})
+    counts: dict = {}
+    for finding in findings:
+        counts[finding["rule"]] = counts.get(finding["rule"], 0) + 1
+    payload = {"ok": not findings, "repo": str(repo), "base": args.base,
+               "logger": detect_logger(repo), "files_scanned": len(files),
+               "findings": findings, "counts": counts,
+               "standard": ".claude/sdlc/standards/structured-logging.md"}
+    if findings:
+        payload["reason"] = (f"{len(findings)} structured-logging finding(s) in added lines; "
+                             "fix them per the standard or mark intentional terminal output "
+                             f"with '{ALLOW_MARKER}'")
+        return emit(payload, 1)
+    return emit(payload)
+
+
 # -- CLI --------------------------------------------------------------------
 
 
@@ -478,6 +636,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("jira_key")
     p.add_argument("text")
     p.set_defaults(func=cmd_note)
+
+    logging_group = groups.add_parser("logging", help="structured-logging checks on application repos")
+    sub = logging_group.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("check", help="flag unstructured log calls in the lines a branch adds")
+    p.add_argument("repo", help="path of the application git repo")
+    p.add_argument("--base", default="main", help="branch the change is compared against (default: main)")
+    p.set_defaults(func=cmd_logging_check)
     return parser
 
 

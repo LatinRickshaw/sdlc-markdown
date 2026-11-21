@@ -57,8 +57,9 @@ This skill performs a critical review any open PRs for the ticket referenced. On
 
 Analyzes all touched files comprehensively — not just lines introduced by this PR. The goal is the **highest possible code quality**, so any issue found in a file is in scope regardless of when it was introduced.
 
-- **Critical Issues**: Missing dependencies, breaking changes, security concerns
+- **Critical Issues**: Missing dependencies, breaking changes, security concerns, secrets or personal data in logs
 - **Code Quality**: Type safety, error handling, import organization
+- **Observability**: Structured logging per `.claude/sdlc/standards/structured-logging.md` (see Review Categories)
 - **Documentation**: README updates, docstrings, comments
 - **Testing**: Test coverage, edge cases, integration tests
 - **Architecture**: Type definitions, code organization, patterns
@@ -89,7 +90,7 @@ After pushing, verify all checks and tasks pass before proceeding to approval:
 
 > **Important**: Every failing check is a blocker, whether or not this PR caused it. Fix any failing check whose cause is in code or config (tests, lint, types, build), including pre-existing ones. The one exception is a **pre-existing audit failure**, described below. It is documented and halts the run, and this stage does not try to fix it.
 
-1. Fetch all PR checks with the **CI waiting procedure** (below)
+1. Fetch all PR checks with the **CI waiting procedure** (below). Also run the local structured-logging check for each repo: `python3 -I .claude/sdlc/sdlc.py logging check <repo-path> --base main`. Treat its findings exactly like a failing check: fix, commit, push, re-run until it exits `0`
 2. Fetch all PR tasks/to-do items (checklist items in PR description) using GitHub MCP
 3. For each **failed or errored check** (whether introduced by this PR or pre-existing):
    - Identify the root cause by reading the check's log output
@@ -235,8 +236,21 @@ Do not edit unrelated `resolutions`, version ranges or other "pre-existing issue
 - Missing required files/dependencies
 - Breaking changes
 - Security vulnerabilities
+- Secrets, tokens or raw personal data written to logs
 - Type errors
 - Test failures
+
+### Observability (Must Fix)
+
+Apply `.claude/sdlc/standards/structured-logging.md` to every touched file:
+
+- `console.*` / `print` used for application logging, or interpolated/concatenated log messages
+- Missing `event` names, or events that are not stable `domain.entity.action` names
+- New boundaries, outbound calls, state changes or retries that emit no event
+- Caught errors that are swallowed, or logged without the `err` object
+- Missing bound context (`request_id` / `trace_id`, domain IDs) where it is available
+- A second logging library alongside the project's existing logger
+- Renamed or removed event names/fields not called out in the PR description
 
 ### Code Quality (Should Fix)
 
@@ -284,6 +298,10 @@ The skill generates a structured review:
    - Impact: [High/Medium/Low]
    - Files: [affected files]
    - Recommendation: [specific fix]
+
+### Observability Issues (X found)
+
+[Structured-logging gaps; `logging check` result per repo]
 
 ### Code Quality Issues (X found)
 

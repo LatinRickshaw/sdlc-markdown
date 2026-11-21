@@ -71,6 +71,7 @@ class InstallTests(unittest.TestCase):
         scripts = self.target / ".claude" / "sdlc"
         self.assertTrue(scripts.is_symlink())
         self.assertTrue((scripts / "sdlc.py").is_file())
+        self.assertTrue((scripts / "standards" / "structured-logging.md").is_file())
 
     def test_fresh_install_writes_template_settings(self):
         self.run_install()

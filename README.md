@@ -1,6 +1,8 @@
 # sdlc-markdown
 A basic software development lifecycle in markdown designed to be executed by AI
 
+Structured logging is a default tenet: every change the skills make emits structured log events per [the structured logging standard](.claude/sdlc/standards/structured-logging.md).
+
 ## Install into a project
 
 ```bash

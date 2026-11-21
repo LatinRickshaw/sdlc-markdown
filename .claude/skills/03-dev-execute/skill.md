@@ -102,6 +102,18 @@ When writing a commit message, it, in no way, provides any atrribution to Anthro
 - Apply DRY: What existing code can be reused?
 - Apply YAGNI: What can be left out?
 
+- **Observability plan** (structured logging is a default tenet, not an extra; read `.claude/sdlc/standards/structured-logging.md` before designing):
+  - Which logger to use: the repo's existing one (Rule 0), or a bootstrap per the standard's defaults
+  - The log events this change emits, as a table (start from the investigation report's Observability section if there is one):
+
+    | Event | Level | Key fields | Emitted when |
+    | ----- | ----- | ---------- | ------------ |
+    | `order.payment.failed` | error | `order_id`, `provider`, `err` | provider call gives up after retries |
+
+  - Every new inbound boundary, outbound call, state change, retry/fallback and handled error has a row
+  - Which context is bound once (child/bound logger) and how `request_id` / `trace_id` reach this code
+  - Which fields must be redacted
+
 **1.4 Test Planning**
 
 - What unit tests are needed?
@@ -210,6 +222,7 @@ Use **Simple Format** for:
 - Retry/fallback strategies
 - Performance vs simplicity tradeoffs
 - Migration from deprecated dependencies
+- Bootstrapping or replacing the logger (always Enhanced Format)
 - API versioning strategies
 - Data persistence approaches
 - Error handling philosophies
@@ -269,6 +282,15 @@ For each file created/modified:
 - Define constants once
 - Share common logic through composition
 
+**Structured Logging Compliance** (per `.claude/sdlc/standards/structured-logging.md`)
+
+- Every event in the Observability plan is emitted through the project logger, never `console.*` / `print`
+- Each call has a stable `event` name and a constant message; variable data goes in fields, never interpolated
+- Context is bound once at the boundary (child/bound logger) and `request_id` / `trace_id` propagate
+- Errors are logged as `err` objects with stack, and no error is swallowed silently
+- No secrets or raw personal data in any field; redaction configured for known sensitive keys
+- Intentional terminal output (CLI, scripts) carries `sdlc-logging: allow`
+
 **Additional Practices**
 
 - Defensive programming at boundaries
@@ -284,6 +306,7 @@ For each file created/modified:
 - Integration tests for component interactions
 - Edge case coverage
 - Mock external dependencies
+- Log assertions: key paths assert the `event` name and required fields (capture logger output), error paths assert `err` is logged. Never assert on message wording or timestamps
 
 **2.5 Milestone Update: Core Implementation**
 Post concise Jira comment when core implementation complete:
@@ -310,7 +333,18 @@ Post concise Jira comment when core implementation complete:
 - [ ] Are tests written and passing?
 - [ ] Are edge cases handled?
 - [ ] Are there any security concerns?
+- [ ] Does every row of the Observability plan have a matching log call, and every handled error a log?
 - [ ] Would a new developer understand this code easily?
+
+**3.1b Structured Logging Check (blocking)**
+
+Run once per repo touched (use the repo's worktree path in worktree mode):
+
+```
+python3 -I .claude/sdlc/sdlc.py logging check <repo-path> --base main
+```
+
+It scans only the lines this branch adds and exits `1` with `findings` (`console-call`, `print-call`, `interpolated-message`, `secret-field`). Fix every finding the standard's way. Mark a line `sdlc-logging: allow` only when it is genuinely terminal output for a human. Re-run until it exits `0`. This is blocking, just like a failing test.
 
 **3.2 Run Unit Tests**
 
@@ -506,6 +540,14 @@ The skill produces an execution plan and guides implementation:
 - KISS approach: [simplest solution]
 - DRY opportunities: [what to reuse]
 
+### Log Events
+
+- Logger: [existing library, or bootstrap + ADR]
+
+| Event | Level | Key fields | Emitted when |
+| ----- | ----- | ---------- | ------------ |
+| `[domain.entity.action]` | [level] | [fields] | [trigger] |
+
 ### Test Plan
 
 - Unit tests: [...]
@@ -537,6 +579,10 @@ Principles applied: [...]
 
 [Test output and coverage]
 
+### Structured Logging Check
+
+[`logging check` result per repo: logger, files scanned, findings fixed]
+
 ## Phase 4: Completion
 
 ### Changes Summary
@@ -550,6 +596,7 @@ Principles applied: [...]
 - SOLID: [how each was applied]
 - KISS: [how simplicity was maintained]
 - DRY: [what was reused/extracted]
+- Observability: [log events added, context bound, redaction]
 - Security: [considerations addressed]
 
 ### Architectural Decisions
@@ -653,8 +700,9 @@ class EmailService:
             # Simple implementation using smtplib
             ...
             return True
-        except Exception as e:
-            logger.error(f"Email failed: {e}")
+        except Exception:
+            # Structured: stable event name, constant message, error with stack, no PII
+            logger.exception("Email send failed", extra={"event": "email.send.failed"})
             return False
 
 # Step 3: Inject into publisher (DIP)
@@ -826,6 +874,7 @@ This stage **halts** the pipeline if any of these occurred:
 
 - The ticket is not in "In Progress" status
 - Any test failure remains after your fix attempts (Phase 3.4 is blocking)
+- `sdlc.py logging check` still reports findings in any repo after your fix attempts (Phase 3.1b is blocking)
 
 ### 5. Hand off or halt
 
