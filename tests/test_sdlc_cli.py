@@ -272,6 +272,14 @@ class StatusResetNoteTests(CliCase):
         self.assertEqual(sorted(p.name for p in self.state_path.parent.iterdir()), [f"{KEY}.json"])
 
 
+class AnnounceTests(CliCase):
+    def test_announce_echoes_one_line_and_refuses_empty_text(self):
+        out = self.run_cli("announce", "finished  executing\nthe task SOC-15")
+        self.assertEqual(out, {"ok": True, "message": "finished executing the task SOC-15"})
+        self.run_cli("announce", "  ", expect=1)
+        self.run_cli("announce", expect=2)
+
+
 class LoggingCheckTests(CliCase):
     """``logging check`` on a throwaway application repo with a feature branch."""
 
@@ -347,6 +355,23 @@ class LoggingCheckTests(CliCase):
         self.write("app/auth.py", "logger.info('Password reset requested', user_id=uid)\n")
         self.write("README.md", "console.log('docs')\n")
         self.assertEqual(self.check(0)["findings"], [])
+
+    def test_stale_local_trunk_is_ignored_in_favour_of_origin(self):
+        # Someone else lands unstructured logging on origin/main; local main stays stale,
+        # and the feature branch merges origin/main in (as /06 and /07 do on drift).
+        self.git("checkout", "-q", "main")
+        self.write("src/other.ts", "console.log('someone else');\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "other ticket")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("checkout", "-q", "feature")
+        self.git("branch", "-f", "main", "main~1")
+        self.git("merge", "-q", "--no-edit", "origin/main")
+        out = self.check(0)
+        self.assertEqual(out["base"], "origin/main")
+        self.assertEqual(out["findings"], [])
+        explicit = self.run_cli("logging", "check", str(self.repo), "--base", "origin/main", expect=0)
+        self.assertEqual(explicit["base"], "origin/main")
 
     def test_python_logger_detection_and_bad_inputs(self):
         (self.repo / "package.json").unlink()

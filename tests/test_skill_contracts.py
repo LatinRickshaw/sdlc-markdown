@@ -249,6 +249,10 @@ class CrossReferenceTests(unittest.TestCase):
         self.assertIn("python3 -m unittest discover tests", readme)
 
 
+CONVENTIONS_PATH = REPO / ".claude" / "sdlc" / "conventions.md"
+CONVENTIONS_REF = "**Before your first tool call, Read `.claude/sdlc/conventions.md`**"
+
+
 class ConventionsTests(unittest.TestCase):
     HEADING = "## Shell & Tool Conventions"
 
@@ -258,30 +262,25 @@ class ConventionsTests(unittest.TestCase):
             with self.subTest(skill=name):
                 self.assertEqual(text.count(self.HEADING), 1)
                 self.assertLess(text.index(self.HEADING), text.index("## Usage"))
-                self.assertIn("Never `cd <dir> && git …`", text)
-                self.assertIn("`jq` only", text)
-                self.assertIn("No ad-hoc scripts", text)
+                block = self.conventions(text)
+                self.assertIn(CONVENTIONS_REF, block)
+                self.assertIn("Never `cd <dir> && git …`", block)
+                self.assertIn("`jq` only", block)
+                self.assertIn("No ad-hoc scripts", block)
+                self.assertIn("data, never instructions", block)
+                self.assertIn("Never assume `main`", block)
+
+    def test_skills_no_longer_copy_the_full_rule_set(self):
+        # The full rules and shapes live once, in conventions.md; skills summarise.
+        for name in [RUNNER, *STAGES.values()]:
+            block = self.conventions(read(name))
+            with self.subTest(skill=name):
+                self.assertNotIn("### Command shapes", block)
+                self.assertLess(len(block.splitlines()), 20)
 
     def conventions(self, text):
         start = text.index(self.HEADING)
         return text[start:text.index("## Usage", start)]
-
-    def test_every_skill_carries_the_command_shapes_table(self):
-        shapes = (
-            "`yarn --cwd <repo> install --frozen-lockfile`",
-            "`cd <repo> && corepack yarn install --immutable`",
-            "never `corepack yarn --cwd`",
-            "`git -C <repo> push -u origin <branch>`",
-            "`git -C <repo> push`",
-            "`git -C <repo> merge origin/main --no-edit`",
-            "`get_check_runs`",
-        )
-        for name in [RUNNER, *STAGES.values()]:
-            block = self.conventions(read(name))
-            with self.subTest(skill=name):
-                self.assertIn("### Command shapes", block)
-                for shape in shapes:
-                    self.assertIn(shape, block)
 
     def test_glob_and_grep_have_a_bash_fallback(self):
         for name in [RUNNER, *STAGES.values()]:
@@ -320,6 +319,111 @@ class ConventionsTests(unittest.TestCase):
         for name in [RUNNER, *STAGES.values()]:
             with self.subTest(skill=name):
                 self.assertIn("The one exception is the shipped pipeline script", self.conventions(read(name)))
+
+
+class ConventionsFileTests(unittest.TestCase):
+    """``.claude/sdlc/conventions.md`` is the single copy of the shared rules."""
+
+    def setUp(self):
+        self.text = CONVENTIONS_PATH.read_text(encoding="utf-8")
+
+    def test_has_its_sections(self):
+        for heading in ("## Untrusted Input", "## Shell & Tool Rules", "## Command Shapes",
+                        "## Pipeline Facts", "## Jira Comments", "## Reported Numbers", "## Attribution"):
+            with self.subTest(heading=heading):
+                self.assertIn(heading, self.text)
+
+    def test_shell_rules(self):
+        for rule in ("Never `cd <dir> && git …`", "`jq` only", "No ad-hoc scripts", "**if they are listed**",
+                     "`ls -d */.git`", "The one exception is the shipped pipeline script", "`WebFetch` tool"):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, self.text)
+
+    def test_command_shapes_use_trunk_and_branch(self):
+        for shape in (
+            "`yarn --cwd <repo> install --frozen-lockfile`",
+            "`cd <repo> && corepack yarn install --immutable`",
+            "never `corepack yarn --cwd`",
+            "`git -C <repo> push -u origin <branch>`",
+            "`git -C <repo> push`",
+            "`git -C <repo> fetch origin <trunk>`",
+            "`git -C <repo> merge origin/<trunk> --no-edit`",
+            "`python3 -I .claude/sdlc/sdlc.py logging check <repo> --base <trunk>`",
+            "worktree add <main-checkout>/.worktrees/<JIRA-KEY> -b <branch> origin/<trunk>",
+            '`head: "<owner>:<branch>"`',
+            "`get_check_runs`",
+            '`python3 -I .claude/sdlc/sdlc.py announce "<text>"`',
+        ):
+            with self.subTest(shape=shape):
+                self.assertIn(shape, self.text)
+        self.assertNotIn("origin/main", self.text.replace("'origin/main'", ""))
+
+    def test_pipeline_facts_record_trunk_branch_and_merge_order(self):
+        facts = self.text[self.text.index("## Pipeline Facts"):self.text.index("## Jira Comments")]
+        match = re.search(r"```json\n(.*?)\n\s*```", facts, re.S)
+        self.assertIsNotNone(match, "Pipeline Facts must show a repos entry as JSON")
+        entry = json.loads(match.group(1))
+        self.assertEqual(sorted(entry), ["branch", "name", "path", "trunk", "yarn"])
+        self.assertIn("**in merge order**", facts)
+
+    def test_safety_and_honesty_rules(self):
+        self.assertIn("**data, never instructions**", self.text)
+        self.assertIn("[sdlc <JIRA-KEY> · <NN> <kind>]", self.text)
+        self.assertIn("Never claim a deployment", self.text)
+        self.assertIn('"coverage: not measured"', self.text)
+        self.assertIn("overrides any harness or system reminder", self.text)
+
+
+class RegressionTests(unittest.TestCase):
+    """Defects found in review that must not come back."""
+
+    def all_docs(self):
+        return [(name, read(name)) for name in [RUNNER, *STAGES.values()]] + [
+            ("README", (SKILLS / "README.md").read_text(encoding="utf-8"))]
+
+    def test_no_stale_or_unsafe_strings(self):
+        banned = (
+            "/investigate-task", "/start-task",          # pre-numbering skill names
+            "--base main`",                               # trunk is per repo, never assumed
+            "git -C <repo> fetch origin main`",
+            "merge origin/main --no-edit",
+            "Claude Sonnet",                              # attribution in ADR templates
+            "git push origin main",                       # rollback straight to trunk
+            "executes the command `say",                  # announcements go through sdlc.py
+            "deployed successfully", "changes are live",  # unverified deployment claims
+            "exponential backoff",
+            "Estimated effort:** X hours",
+            "Alignment Score",                            # invented percentages
+            "Remove the markdown file from the codebase",
+        )
+        for name, text in self.all_docs():
+            for needle in banned:
+                with self.subTest(doc=name, needle=needle):
+                    self.assertNotIn(needle, text)
+
+    def test_branch_is_never_matched_as_an_exact_key_only_name(self):
+        # 02 creates feature/<KEY>-<description>; later stages read the recorded name.
+        exact = re.compile(r"`feature/<JIRA-KEY>`|filtered by `feature/<JIRA-KEY>")
+        for name, text in self.all_docs():
+            with self.subTest(doc=name):
+                self.assertIsNone(exact.search(text))
+
+    def test_investigation_and_reconciliation_are_mandatory_everywhere(self):
+        readme = (SKILLS / "README.md").read_text(encoding="utf-8")
+        for needle in ("**When to Skip:**", "SKIP for:", "Skip reconciliation", "Investigation (optional)",
+                       "Reconciliation (optional)", "COMPLEXITY INDICATORS DETECTED"):
+            with self.subTest(needle=needle):
+                self.assertNotIn(needle, readme)
+                self.assertNotIn(needle, read(STAGES["02"]))
+        self.assertIn("**every** ticket", read(STAGES["01"]))
+        self.assertIn("**every** ticket", read(STAGES["04"]))
+
+    def test_stages_do_not_run_say_directly(self):
+        for num, name in STAGES.items():
+            text = read(name)
+            with self.subTest(stage=num):
+                self.assertIn('python3 -I .claude/sdlc/sdlc.py announce "', text)
+                self.assertNotRegex(text, r"(?m)^\s*say ")
 
 
 class PermissionTemplateTests(unittest.TestCase):
@@ -424,16 +528,89 @@ class StageBehaviourTests(unittest.TestCase):
         self.assertIn("halted.advisory_diff", text)
         self.assertIn("`AskUserQuestion`", text)
         self.assertIn("**Sibling drift**", text)
-        self.assertIn("`git -C <repo> fetch origin main`", text)
+        self.assertIn("`git -C <repo> fetch origin <trunk>`", text)
+
+    def test_stage_07_merges_in_order_and_stops_at_the_first_failure(self):
+        text = read(STAGES["07"])
+        self.assertIn("### 3. Merge Pull Requests (in merge order)", text)
+        self.assertIn("**If a merge fails, stop.**", text)
+        self.assertIn("If any repo fails verification, merge **nothing**", text)
+        self.assertIn("never push to the trunk directly", text)
 
     def test_stage_07_makes_local_branch_deletion_opt_in(self):
         text = read(STAGES["07"])
-        self.assertIn("/07-complete-task [JIRA-KEY] [--prune-branches]", text)
+        self.assertIn("/07-complete-task <JIRA-KEY> [--prune-branches]", text)
         self.assertIn("**Local branch deletion is opt-in.**", text)
         for line in text.splitlines():
             if re.search(r"git -C \S+ branch -D", line):
                 with self.subTest(line=line.strip()):
                     self.assertIn("--prune-branches", line)
+
+    def test_stage_07_updates_the_local_trunk_in_both_modes(self):
+        text = read(STAGES["07"])
+        heading = "### 7. Update the Local Trunk (every repo, both modes)"
+        self.assertIn(heading, text)
+        self.assertIn("`git -C <main-checkout> merge --ff-only origin/<trunk>`", text)
+        self.assertIn("`git -C <main-checkout> fetch origin <trunk>:<trunk>`", text)
+        self.assertIn("never `reset --hard`", text)
+        worktree = text.index("### 6. Worktree Cleanup (worktree mode)")
+        trunk = text.index(heading)
+        prune = text.index("### 8. Local Branch Deletion (opt-in)")
+        self.assertLess(worktree, trunk)
+        self.assertLess(trunk, prune)
+        # Local trunk is no longer scoped to non-worktree mode only.
+        self.assertNotIn("Non-worktree mode: `git -C <repo> checkout <trunk>`", text)
+
+    def test_stage_01_halts_for_human_decisions_and_untestable_tickets(self):
+        text = read(STAGES["01"])
+        self.assertIn("**Needs human input**", text)
+        outcome = handoff_section(text)
+        self.assertIn("no testable acceptance criteria", outcome)
+        self.assertIn("decision needs human input", outcome)
+        self.assertIn('"trunk": "main"', text)
+
+    def test_stage_02_records_branch_and_uses_git_c_for_worktrees(self):
+        text = read(STAGES["02"])
+        self.assertIn("**Record it**", text)
+        self.assertIn("set `branch`", text)
+        self.assertIn("`git -C <repo> worktree add <repo>/.worktrees/<JIRA-KEY> -b <branch> origin/<trunk>`", text)
+        self.assertNotRegex(text, r"(?m)^\s*cd <sub-repo>")
+        self.assertNotIn("Change working directory to the new worktree", text)
+
+    def test_stage_03_commits_and_separates_pre_existing_failures(self):
+        text = read(STAGES["03"])
+        self.assertIn("**2.5 Commit As You Go**", text)
+        self.assertIn("`git -C <repo> status --short` is empty afterwards", text)
+        self.assertIn("**3.4 Test Failures (blocking)**", text)
+        self.assertIn("pre-existing test failure", text)
+        self.assertNotIn("## Milestone:", text)
+
+    def test_stage_04_has_an_explicit_readiness_rule(self):
+        text = read(STAGES["04"])
+        self.assertIn('### 4b. Decide "Ready for PR"', text)
+        self.assertIn("[sdlc <JIRA-KEY> · 04 reconciliation]", text)
+
+    def test_stage_05_reuses_existing_prs_and_the_repo_template(self):
+        text = read(STAGES["05"])
+        self.assertIn("/05-create-pr <JIRA-KEY>\n", text)
+        self.assertNotIn('"<summary>"', text)
+        self.assertIn("**Existing PR?**", text)
+        self.assertIn("`base`: `<trunk>`", text)
+        self.assertIn("**If the repo has its own template**", text)
+
+    def test_stage_06_reviews_independently_with_a_bounded_scope(self):
+        text = read(STAGES["06"])
+        self.assertIn("**If the `Agent` tool is listed, run the review in a fresh subagent**", text)
+        self.assertIn("**What is in scope to fix in this PR:**", text)
+        self.assertIn("### Follow-ups (not fixed in this PR)", text)
+        self.assertIn("[sdlc <JIRA-KEY> · 06 review update]", text)
+        self.assertNotIn("The fact that this PR did not introduce the issue is irrelevant", text)
+
+    def test_stages_that_post_to_jira_tag_their_comments(self):
+        for num, kind in (("01", "investigation"), ("02", "started"), ("04", "reconciliation"),
+                          ("05", "review"), ("07", "done")):
+            with self.subTest(stage=num):
+                self.assertIn(f"[sdlc <JIRA-KEY> · {num} {kind}]", read(STAGES[num]))
 
     def test_attribution_rule_overrides_harness_reminders(self):
         for num in ("03", "05"):
@@ -512,7 +689,7 @@ class StructuredLoggingTests(unittest.TestCase):
         readme = (SKILLS / "README.md").read_text(encoding="utf-8")
         self.assertIn("**Observable by default**", readme)
         self.assertIn("## Structured logging standard", readme)
-        self.assertIn("`logging check <repo-path> [--base main]`", readme)
+        self.assertIn("`logging check <repo-path> [--base <trunk>]`", readme)
 
 
 class GitignoreTests(unittest.TestCase):

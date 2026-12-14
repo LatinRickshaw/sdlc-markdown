@@ -12,6 +12,7 @@ Run it from the project root (the directory the Claude session started in):
     python3 -I .claude/sdlc/sdlc.py state advance SOC-15 03
     python3 -I .claude/sdlc/sdlc.py state halt SOC-15 03 --reason "2 tests still failing"
     python3 -I .claude/sdlc/sdlc.py logging check ./api --base main
+    python3 -I .claude/sdlc/sdlc.py announce "finished executing the task SOC-15"
 
 ``logging check`` flags unstructured log calls in the lines a branch adds to an
 application repo (see ``.claude/sdlc/standards/structured-logging.md``).
@@ -545,17 +546,39 @@ def detect_logger(repo: Path) -> Optional[dict]:
     return None
 
 
+def cmd_announce(args: argparse.Namespace) -> int:
+    text = one_line(args.text)
+    if not text:
+        raise Refused("announce needs non-empty text")
+    announce(text)
+    return emit({"ok": True, "message": text})
+
+
+def resolve_base(repo: Path, base: str) -> str:
+    """The ref to diff against: ``origin/<base>`` when it exists, else ``base``.
+
+    A local trunk branch goes stale in worktree mode and after a branch merges
+    ``origin/<trunk>`` in; diffing against the stale ref would scan every line
+    other people merged since. The remote-tracking ref is what the PR targets.
+    """
+    candidates = [base] if "/" in base else [f"origin/{base}", base]
+    for ref in candidates:
+        try:
+            git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+            return ref
+        except Refused:
+            continue
+    raise Refused(f"--base {base!r} is not a branch or commit in {repo}", repo=str(repo))
+
+
 def cmd_logging_check(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     if not repo.is_dir():
         raise Refused(f"{args.repo}: not a directory")
     repo = Path(git(repo, "rev-parse", "--show-toplevel").strip())
-    try:
-        git(repo, "rev-parse", "--verify", "--quiet", f"{args.base}^{{commit}}")
-    except Refused:
-        raise Refused(f"--base {args.base!r} is not a branch or commit in {repo}", repo=str(repo))
+    base = resolve_base(repo, args.base)
     findings, files = [], set()
-    for path, line_no, text in added_lines(repo, args.base):
+    for path, line_no, text in added_lines(repo, base):
         suffix = Path(path).suffix
         lang = "js" if suffix in JS_EXTS else "py" if suffix in PY_EXTS else None
         if lang is None or TEST_PATH_RE.search(path):
@@ -568,7 +591,7 @@ def cmd_logging_check(args: argparse.Namespace) -> int:
     counts: dict = {}
     for finding in findings:
         counts[finding["rule"]] = counts.get(finding["rule"], 0) + 1
-    payload = {"ok": not findings, "repo": str(repo), "base": args.base,
+    payload = {"ok": not findings, "repo": str(repo), "base": base,
                "logger": detect_logger(repo), "files_scanned": len(files),
                "findings": findings, "counts": counts,
                "standard": ".claude/sdlc/standards/structured-logging.md"}
@@ -637,11 +660,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("text")
     p.set_defaults(func=cmd_note)
 
+    p = groups.add_parser("announce", help="speak a stage announcement (macOS say; no-op elsewhere or with SDLC_NO_SAY=1)")
+    p.add_argument("text")
+    p.set_defaults(func=cmd_announce)
+
     logging_group = groups.add_parser("logging", help="structured-logging checks on application repos")
     sub = logging_group.add_subparsers(dest="command", required=True)
     p = sub.add_parser("check", help="flag unstructured log calls in the lines a branch adds")
     p.add_argument("repo", help="path of the application git repo")
-    p.add_argument("--base", default="main", help="branch the change is compared against (default: main)")
+    p.add_argument("--base", default="main",
+                   help="trunk the change is compared against; origin/<base> is preferred when it exists (default: main)")
     p.set_defaults(func=cmd_logging_check)
     return parser
 
