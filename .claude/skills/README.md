@@ -92,9 +92,9 @@ python3 /path/to/sdlc-markdown/install.py /path/to/your/project --preset node
 
 The script does five things:
 
-1. **Links the skills.** Each `.claude/skills/0*` skill is symlinked into the project's `.claude/skills/`, so edits here reach every project at once.
+1. **Links the skills.** Each `.claude/skills/0*` skill is symlinked into the project's `.claude/skills/`, so edits here reach every project at once. Each linked skill is also listed in `.claude/skills/.gitignore` (as `/<name>`, no trailing slash, because git treats a symlink as a file). Skill folders the project owns itself are not ignored.
 2. **Links the hook.** `.claude/hooks` is symlinked into the project. If the project already has its own `.claude/hooks` folder, only `approve-readonly-bash.py` is linked into it.
-3. **Links the pipeline script.** `.claude/sdlc` (holding `sdlc.py`) is symlinked into the project. See "Pipeline script" below.
+3. **Links the pipeline script.** `.claude/sdlc` (holding `sdlc.py`) is symlinked into the project. See "Pipeline script" below. The hook and script links are listed in `.claude/.gitignore` (`/hooks` and `/sdlc`, or `/hooks/approve-readonly-bash.py` when the project has its own hooks folder, whose hooks stay committed).
 4. **Merges the permission rules** from `templates/project-settings.json` into the project's `.claude/settings.json`, plus any `--preset` rules. Commit that file so teammates get the same behaviour.
 5. **Updates `.gitignore`** to include `.sdlc/` and `.worktrees/` in the project and in every immediate sub-folder that is a git repo, which covers multi-repo folders.
 
@@ -104,17 +104,23 @@ How the merge treats an existing `settings.json`:
 - If one of the template's `ask` rules is also in `allow`, it is removed from `allow`. Those are the force-push and delete rules, and they must always prompt.
 - Rules listed under `retired` in the template (or a preset) are removed from `allow`. These are rules an earlier version shipped that the skills no longer use, such as the `gh run …` rules from before the skills went MCP-only. Only exact matches are removed.
 - `defaultMode` is set to `acceptEdits` only when the project has no mode yet.
-- The PreToolUse Bash hook is registered once.
+- The PreToolUse Bash hook is registered once. If an older command for it is already registered, it is replaced with the template's, which skips the hook when the script is missing (see "What to commit").
 - Every other key is left untouched.
 - The previous file is saved next to it as `settings.json.bak-<timestamp>`. Delete the backup once you are happy with the result.
 
 `settings.local.json` is never touched. Keep personal, machine-specific rules there, and keep branch-specific "don't ask again" entries out of the committed file.
 
+#### What to commit
+
+Commit `.claude/settings.json`, `.claude/.gitignore`, `.claude/skills/.gitignore` and the `.gitignore` changes. Do not commit the skill, hook or `sdlc` links: they point at this checkout by absolute path, so they are broken on any other machine. Each person runs `install.py` once to create their own links.
+
+Until someone runs it, they get the normal permission prompts and no SDLC skills; nothing breaks. The registered hook command checks for the script first and does nothing when it is missing. That check matters: running `python3` on a missing file exits with code 2, and a PreToolUse hook that exits with 2 blocks the tool call, so without the check every Bash command would be blocked.
+
 The script is safe to re-run. Run it again after changing the template or a preset to push the new rules out to a project. It only adds rules: a rule you delete from the template must also be deleted from each project by hand.
 
 | Option | Effect |
 | --- | --- |
-| `--preset NAME` | Also add the tooling rules in `templates/presets/NAME.json`. Repeatable. `node` covers yarn, npx, npm and `docker build`; `react-native` covers read-only `adb` device queries. |
+| `--preset NAME` | Also add the tooling rules in `templates/presets/NAME.json`. Repeatable. `node` covers yarn, npx, npm and `docker build`; `react-native` covers read-only `adb` device queries; `python` covers pytest, tox/nox, ruff, mypy/pyright, black/isort, pip, uv and poetry (named tools only, never `python -c` or `uv run *`). |
 | `--dry-run` | Print what would change and write nothing. |
 | `--force` | Repoint skill or hook symlinks that currently point somewhere else. |
 | `--no-accept-edits` | Leave `defaultMode` unset, so file edits keep prompting. |
@@ -142,7 +148,7 @@ claude
 In the `/hooks` menu, pick **PreToolUse**. There should be an entry with matcher **Bash** and this command:
 
 ```
-python3 -I "${CLAUDE_PROJECT_DIR}/.claude/hooks/approve-readonly-bash.py"
+f="${CLAUDE_PROJECT_DIR}/.claude/hooks/approve-readonly-bash.py"; [ ! -f "$f" ] || python3 -I "$f"
 ```
 
 If the entry is missing, Claude Code did not read the project's `.claude/settings.json`. The usual causes are a session started from a different folder, or a session that was already running when the settings changed. Also check there are no startup warnings about invalid permission rules.
@@ -311,6 +317,9 @@ A: Skills are Jira-first by design. For non-Jira projects, you'd need to adapt o
 - ✅ Added `templates/project-settings.json` with generic allow/ask rules and the hook registration; documented "Install into a project"
 - ✅ Added `install.py`, which links the skills and hook, merges the permission rules into a project's `settings.json` with a backup, and updates `.gitignore` in every sub-repo. Re-runnable, with `--dry-run`, `--preset`, `--force` and `--no-accept-edits`
 - ✅ Added `templates/presets/node.json` for Node/Yarn tooling rules, and `tests/test_install.py`
+- ✅ Added `templates/presets/python.json` for pytest, ruff, mypy, pip, uv and poetry rules
+- ✅ `install.py` now writes `.claude/skills/.gitignore` listing each linked skill, so the symlinks are not committed
+- ✅ `install.py` writes `.claude/.gitignore` for the hook and `sdlc` links, and the hook command now skips when the script is missing (before, a missing script made every Bash call blocked); old registrations are upgraded in place
 - ✅ Added a "Shell & Tool Conventions" block to every skill (`git -C` not `cd && git`, `jq` not inline scripts, `Write`/`Edit` for files, `WebFetch` for advisories)
 - ✅ Bounded the state-file search at the project root; state file written and updated with `Write`/`Edit`; reconciliation report moves to the scratchpad
 - ✅ Added `__pycache__/` to `.gitignore`

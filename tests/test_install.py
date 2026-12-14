@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,6 +26,7 @@ def load_installer():
 install = load_installer()
 TEMPLATE = json.loads((REPO / "templates" / "project-settings.json").read_text(encoding="utf-8"))
 NODE = json.loads((REPO / "templates" / "presets" / "node.json").read_text(encoding="utf-8"))
+PYTHON = json.loads((REPO / "templates" / "presets" / "python.json").read_text(encoding="utf-8"))
 
 
 class InstallTests(unittest.TestCase):
@@ -92,6 +94,85 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(app, ["node_modules/", "!.yarn/versions", ".sdlc/", ".worktrees/"])
         self.assertFalse((self.target / ".gitignore").exists(), "stray .git without HEAD is not a repo")
 
+    def skill_names(self):
+        return sorted(p.name for p in (REPO / ".claude" / "skills").glob("0*") if (p / "skill.md").is_file())
+
+    def test_skills_gitignore_lists_each_linked_skill(self):
+        self.run_install()
+        lines = (self.target / ".claude" / "skills" / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertTrue(lines[0].startswith("#"))
+        # No trailing slash: git sees a symlink as a file, so "name/" would not match.
+        self.assertEqual(lines[1:], [f"/{name}" for name in self.skill_names()])
+
+    def test_skills_gitignore_keeps_existing_entries_and_is_idempotent(self):
+        path = self.target / ".claude" / "skills" / ".gitignore"
+        path.parent.mkdir(parents=True)
+        path.write_text("scratch/", encoding="utf-8")
+        self.run_install()
+        first = path.read_text(encoding="utf-8")
+        self.assertEqual(first.splitlines(), ["scratch/"] + [f"/{n}" for n in self.skill_names()])
+        self.run_install()
+        self.assertEqual(path.read_text(encoding="utf-8"), first)
+
+    def test_skills_gitignore_skips_a_real_skill_folder(self):
+        own = self.skill_names()[0]
+        (self.target / ".claude" / "skills" / own).mkdir(parents=True)
+        self.run_install()
+        lines = (self.target / ".claude" / "skills" / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertNotIn(f"/{own}", lines)
+        self.assertIn(f"/{self.skill_names()[1]}", lines)
+
+    def claude_gitignore(self):
+        return (self.target / ".claude" / ".gitignore").read_text(encoding="utf-8").splitlines()
+
+    def test_claude_gitignore_lists_hook_and_script_links(self):
+        self.run_install()
+        lines = self.claude_gitignore()
+        self.assertTrue(lines[0].startswith("#"))
+        # No trailing slash: both are symlinks, which git sees as files.
+        self.assertEqual(lines[1:], ["/hooks", "/sdlc"])
+        self.run_install()
+        self.assertEqual(self.claude_gitignore(), lines)
+
+    def test_claude_gitignore_keeps_a_real_hooks_folder_committed(self):
+        hooks = self.target / ".claude" / "hooks"
+        hooks.mkdir(parents=True)
+        (hooks / "mine.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        self.run_install()
+        self.assertEqual(self.claude_gitignore()[1:], ["/hooks/approve-readonly-bash.py", "/sdlc"])
+
+    def test_old_hook_command_is_upgraded_in_place(self):
+        path = self.target / ".claude" / "settings.json"
+        path.parent.mkdir(parents=True)
+        old = 'python3 -I "${CLAUDE_PROJECT_DIR}/.claude/hooks/approve-readonly-bash.py"'
+        mine = {"type": "command", "command": "./mine.sh"}
+        path.write_text(json.dumps({"hooks": {"PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": old, "timeout": 5}, mine]},
+        ]}}), encoding="utf-8")
+        _, out = self.run_install()
+        commands = self.hook_commands(self.settings())
+        wanted = TEMPLATE["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        self.assertEqual(commands, [wanted, "./mine.sh"])
+        self.assertIn("updated the PreToolUse Bash hook command", out)
+
+    def test_hook_command_does_not_block_when_the_script_is_missing(self):
+        # Exit 2 from a PreToolUse hook blocks the tool call, which is what
+        # `python3 missing.py` returns; a teammate without the install must
+        # get normal prompts instead.
+        command = TEMPLATE["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": str(self.target)}
+        missing = subprocess.run(["sh", "-c", command], input="{}", text=True, env=env, capture_output=True)
+        self.assertEqual((missing.returncode, missing.stdout), (0, ""))
+        self.run_install()
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git log -1"}, "cwd": str(self.target)})
+        present = subprocess.run(["sh", "-c", command], input=payload, text=True, env=env, capture_output=True)
+        self.assertEqual(present.returncode, 0)
+        self.assertIn('"allow"', present.stdout)
+
+    def test_dry_run_writes_no_skills_gitignore(self):
+        self.run_install("--dry-run")
+        self.assertFalse((self.target / ".claude" / "skills" / ".gitignore").exists())
+
     def test_worktree_style_git_file_counts_as_a_repo(self):
         (self.target / "wt").mkdir()
         (self.target / "wt" / ".git").write_text("gitdir: /somewhere/.git/worktrees/wt\n", encoding="utf-8")
@@ -143,6 +224,28 @@ class InstallTests(unittest.TestCase):
         self.run_install("--preset", "node")
         allow = self.settings()["permissions"]["allow"]
         for rule in NODE["allow"]:
+            self.assertIn(rule, allow)
+
+    def test_python_preset_adds_tooling_rules(self):
+        self.run_install("--preset", "python")
+        allow = self.settings()["permissions"]["allow"]
+        for rule in PYTHON["allow"]:
+            self.assertIn(rule, allow)
+
+    def test_python_preset_never_allows_arbitrary_code(self):
+        # Inline snippets and open-ended runners are never auto-approved.
+        rules = PYTHON["allow"]
+        self.assertFalse([r for r in rules if " -c" in r], "no python -c rules")
+        for broad in ("Bash(python3 *)", "Bash(python *)", "Bash(uv run *)", "Bash(poetry run *)"):
+            self.assertNotIn(broad, rules)
+        self.assertNotIn("ask", PYTHON)
+        self.assertNotIn("deny", PYTHON)
+
+    def test_presets_combine_without_duplicates(self):
+        self.run_install("--preset", "node", "--preset", "python")
+        allow = self.settings()["permissions"]["allow"]
+        self.assertEqual(len(allow), len(set(allow)))
+        for rule in NODE["allow"] + PYTHON["allow"]:
             self.assertIn(rule, allow)
 
     def test_installed_rules_match_the_skill_command_shapes(self):

@@ -7,10 +7,13 @@ Usage:
 What it does (every step is idempotent, so re-run it after changing the
 template to push new rules out):
 
-1. Symlinks each ``.claude/skills/0*`` skill into ``<target>/.claude/skills/``.
+1. Symlinks each ``.claude/skills/0*`` skill into ``<target>/.claude/skills/``,
+   and lists each linked skill in ``<target>/.claude/skills/.gitignore`` so the
+   machine-specific symlinks are never committed.
 2. Symlinks ``.claude/hooks`` into ``<target>/.claude/hooks``.  If the target
    already has a real hooks directory, only the hook script is linked into it.
-3. Symlinks ``.claude/sdlc`` (the pipeline script) into ``<target>/.claude/sdlc``.
+3. Symlinks ``.claude/sdlc`` (the pipeline script) into ``<target>/.claude/sdlc``,
+   and lists the hook and script links in ``<target>/.claude/.gitignore``.
 4. Merges ``templates/project-settings.json`` (plus any ``--preset`` files from
    ``templates/presets/``) into ``<target>/.claude/settings.json``:
    - allow / ask / deny rules are added if missing; existing rules are kept
@@ -18,7 +21,8 @@ template to push new rules out):
      template or a preset are removed
    - ``defaultMode`` is set only if the project has none (unless
      ``--no-accept-edits``)
-   - the PreToolUse Bash hook is added once
+   - the PreToolUse Bash hook is added once; an older command for it is
+     replaced with the template's, which skips when the script is missing
    - the previous file is backed up as ``settings.json.bak-<timestamp>``
 5. Adds ``.sdlc/`` and ``.worktrees/`` to ``.gitignore`` in the target (if it is
    a git repo) and in every immediate sub-directory that is a git repo.
@@ -99,6 +103,27 @@ class Installer:
             if (skill / "skill.md").is_file():
                 self.link(skill, self.target / ".claude" / "skills" / skill.name)
 
+    def install_skills_gitignore(self) -> None:
+        """Ignore the linked skills so their machine-specific symlinks are never committed.
+
+        Entries are ``/<name>`` with no trailing slash: git sees a symlink as a
+        file, so ``<name>/`` would not match it. A skill folder that is a real
+        directory belongs to the project and is left out.
+        """
+        print("Skills gitignore")
+        skills_dir = self.target / ".claude" / "skills"
+        entries = [
+            f"/{skill.name}"
+            for skill in sorted(SKILLS_SRC.glob("0*"))
+            if (skill / "skill.md").is_file()
+            and ((skills_dir / skill.name).is_symlink() or not (skills_dir / skill.name).exists())
+        ]
+        if not entries:
+            self.say("skip", "no linked skills to ignore")
+            return
+        self.ensure_lines(skills_dir / ".gitignore", entries,
+                          header="# SDLC skills symlinked by sdlc-markdown/install.py; re-run it to restore them.")
+
     def install_hook(self) -> None:
         print("Hook")
         dest = self.target / ".claude" / "hooks"
@@ -111,6 +136,34 @@ class Installer:
     def install_scripts(self) -> None:
         print("Pipeline script")
         self.link(SCRIPTS_SRC, self.target / ".claude" / "sdlc")
+
+    def install_claude_gitignore(self) -> None:
+        """Ignore the hook and pipeline-script links in ``.claude/.gitignore``.
+
+        Like the skills, they point at this checkout by absolute path, so they
+        are never committed. When the project has its own real hooks folder,
+        only our script inside it is ignored and the project's hooks stay
+        committed. A real ``sdlc`` folder is the project's own and is left out.
+        """
+        print("Claude folder gitignore")
+        claude = self.target / ".claude"
+
+        def ours(path: Path) -> bool:
+            return path.is_symlink() or not path.exists()
+
+        hooks = claude / "hooks"
+        entries = []
+        if ours(hooks):
+            entries.append("/hooks")
+        elif ours(hooks / HOOK_SCRIPT):
+            entries.append(f"/hooks/{HOOK_SCRIPT}")
+        if ours(claude / "sdlc"):
+            entries.append("/sdlc")
+        if not entries:
+            self.say("skip", "no linked hook or pipeline script to ignore")
+            return
+        self.ensure_lines(claude / ".gitignore", entries,
+                          header="# Linked by sdlc-markdown/install.py; each person re-runs it to restore them.")
 
     # -- settings -----------------------------------------------------------
 
@@ -140,12 +193,27 @@ class Installer:
         }
 
     @staticmethod
-    def has_our_hook(settings: dict) -> bool:
+    def sync_our_hook(settings: dict, wanted_hooks: list) -> Optional[str]:
+        """Bring an existing registration of our hook up to the template's command.
+
+        Returns "missing" when the hook is not registered, "updated" when an
+        older command (e.g. one that blocked Bash when the script was absent)
+        was replaced, and None when it already matches.
+        """
+        wanted = [h["command"] for g in wanted_hooks for h in g.get("hooks", [])
+                  if HOOK_SCRIPT in h.get("command", "")]
+        found = False
+        updated = False
         for group in settings.get("hooks", {}).get("PreToolUse", []):
             for hook in group.get("hooks", []):
                 if HOOK_SCRIPT in hook.get("command", ""):
-                    return True
-        return False
+                    found = True
+                    if wanted and hook["command"] != wanted[0]:
+                        hook["command"] = wanted[0]
+                        updated = True
+        if not found:
+            return "missing"
+        return "updated" if updated else None
 
     def merge(self, settings: dict, wanted: dict) -> List[str]:
         """Merge ``wanted`` into ``settings`` in place; return change notes."""
@@ -172,9 +240,12 @@ class Installer:
         if wanted["defaultMode"] and "defaultMode" not in perms:
             perms["defaultMode"] = wanted["defaultMode"]
             notes.append(f"set defaultMode to {wanted['defaultMode']}")
-        if not self.has_our_hook(settings):
+        hook_state = self.sync_our_hook(settings, wanted["hooks"])
+        if hook_state == "missing":
             settings.setdefault("hooks", {}).setdefault("PreToolUse", []).extend(wanted["hooks"])
             notes.append("registered the PreToolUse Bash hook")
+        elif hook_state == "updated":
+            notes.append("updated the PreToolUse Bash hook command (skips when the script is missing)")
         return notes
 
     def install_settings(self, presets: List[str], accept_edits: bool) -> None:
@@ -228,20 +299,29 @@ class Installer:
             self.say("skip", "no git repo in the target or its immediate sub-directories")
             return
         for repo in repos:
-            path = repo / ".gitignore"
-            rel = path.relative_to(self.target)
-            text = path.read_text(encoding="utf-8") if path.exists() else ""
-            lines = {line.strip() for line in text.splitlines()}
-            missing = [e for e in GITIGNORE_ENTRIES if e not in lines]
-            if not missing:
-                self.say("ok", f"{rel} already ignores {', '.join(GITIGNORE_ENTRIES)}")
-                continue
-            self.say("update", f"{rel}: add {', '.join(missing)}")
-            if self.dry_run:
-                continue
-            if text and not text.endswith("\n"):
-                text += "\n"
-            path.write_text(text + "".join(e + "\n" for e in missing), encoding="utf-8")
+            self.ensure_lines(repo / ".gitignore", list(GITIGNORE_ENTRIES))
+
+    def ensure_lines(self, path: Path, entries: List[str], header: Optional[str] = None) -> None:
+        """Append any of ``entries`` missing from the ignore file at ``path``.
+
+        ``header`` is written only when the file is created.
+        """
+        rel = path.relative_to(self.target)
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        lines = {line.strip() for line in text.splitlines()}
+        missing = [e for e in entries if e not in lines]
+        if not missing:
+            self.say("ok", f"{rel} already ignores {', '.join(entries)}")
+            return
+        self.say("update", f"{rel}: add {', '.join(missing)}")
+        if self.dry_run:
+            return
+        if text and not text.endswith("\n"):
+            text += "\n"
+        if not text and header:
+            text = header + "\n"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text + "".join(e + "\n" for e in missing), encoding="utf-8")
 
 
 def available_presets() -> List[str]:
@@ -276,8 +356,10 @@ def main(argv: Optional[List[str]] = None) -> int:
           + ("  (dry run)" if args.dry_run else ""))
     installer = Installer(target, dry_run=args.dry_run, force=args.force)
     installer.install_skills()
+    installer.install_skills_gitignore()
     installer.install_hook()
     installer.install_scripts()
+    installer.install_claude_gitignore()
     installer.install_settings(args.preset, accept_edits=not args.no_accept_edits)
     installer.install_gitignores()
 
