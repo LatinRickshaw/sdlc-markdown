@@ -47,7 +47,7 @@ This skill audits the work on the feature branch against the Jira ticket's requi
 
 ### 2. Analyze Git History
 
-For each in-scope repo (`repos` in chained mode; otherwise each repo that has a `feature/<JIRA-KEY>*` branch). `<repo>` is the worktree path in worktree mode:
+For each in-scope repo (`repos` in chained mode; otherwise each repo where `python3 -I .claude/sdlc/sdlc.py branch find <repo> <JIRA-KEY>` returns exactly one branch). `<repo>` is the worktree path in worktree mode:
 
 - Commits on the branch: `git -C <repo> log --oneline origin/<trunk>..HEAD`
 - Uncommitted work: `git -C <repo> status --short`. Anything here is reported, and `/03-dev-execute` should have committed it. Uncommitted changes make the result **Ready for PR: No**

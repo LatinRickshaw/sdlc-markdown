@@ -13,6 +13,13 @@ Run it from the project root (the directory the Claude session started in):
     python3 -I .claude/sdlc/sdlc.py state halt SOC-15 03 --reason "2 tests still failing"
     python3 -I .claude/sdlc/sdlc.py logging check ./api --base main
     python3 -I .claude/sdlc/sdlc.py announce "finished executing the task SOC-15"
+    python3 -I .claude/sdlc/sdlc.py branch name SOC-15 "Platform templates optimization"
+    python3 -I .claude/sdlc/sdlc.py branch find ./api SOC-15
+
+``branch`` names and finds the ticket's branch, ``<prefix><JIRA-KEY>-<slug>``.
+The prefix comes from ``branch_prefix`` in the project's
+``.claude/sdlc-config.json`` (found like the state file) and defaults to
+``feature/``; ``""`` gives branches that start with the Jira key.
 
 ``logging check`` flags unstructured log calls in the lines a branch adds to an
 application repo (see ``.claude/sdlc/standards/structured-logging.md``).
@@ -603,6 +610,91 @@ def cmd_logging_check(args: argparse.Namespace) -> int:
     return emit(payload)
 
 
+# -- branch naming ------------------------------------------------------------
+#
+# The ticket's branch is ``<prefix><JIRA-KEY>-<slug>``. The prefix is a project
+# setting in ``.claude/sdlc-config.json`` (``{"branch_prefix": ""}`` for repos
+# whose branches start with the key); without one it is ``feature/``.
+
+CONFIG_FILE = Path(".claude") / "sdlc-config.json"
+DEFAULT_BRANCH_PREFIX = "feature/"
+PREFIX_SEGMENT = r"[A-Za-z0-9_][A-Za-z0-9._-]*"
+PREFIX_RE = re.compile(rf"^(?:{PREFIX_SEGMENT}(?:/{PREFIX_SEGMENT})*/?)?$")
+SLUG_MAX = 50
+
+
+def valid_prefix(prefix: object) -> bool:
+    """``""`` or ``/``-separated ref-safe segments, optionally ending in ``/``."""
+    return (isinstance(prefix, str) and ".." not in prefix and not prefix.endswith(".")
+            and PREFIX_RE.match(prefix) is not None)
+
+
+def find_config(start: Optional[Path] = None) -> Optional[Path]:
+    for directory in search_dirs(start or Path.cwd()):
+        path = directory / CONFIG_FILE
+        if path.is_file():
+            return path
+    return None
+
+
+def branch_prefix(start: Optional[Path] = None) -> Tuple[str, Optional[Path]]:
+    """The configured branch prefix and the config file it came from."""
+    path = find_config(start)
+    if path is None:
+        return DEFAULT_BRANCH_PREFIX, None
+    try:
+        config = load(path)
+    except (OSError, ValueError) as exc:
+        raise Refused(f"{path}: not a JSON object ({one_line(str(exc))})", config=str(path))
+    prefix = config.get("branch_prefix", DEFAULT_BRANCH_PREFIX)
+    if not valid_prefix(prefix):
+        raise Refused(f"{path}: branch_prefix {prefix!r} is not a valid branch name prefix "
+                      "(letters, digits, '.', '_', '-' and '/' separators; use \"\" for none)",
+                      config=str(path))
+    return prefix, path
+
+
+def slugify(text: str) -> str:
+    """Kebab-case ``text``, cut on a word boundary at ``SLUG_MAX`` characters."""
+    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    if len(slug) > SLUG_MAX:
+        cut = slug[:SLUG_MAX + 1]
+        slug = cut[:cut.rfind("-")] if "-" in cut else slug[:SLUG_MAX]
+    return slug.strip("-")
+
+
+def cmd_branch_prefix(args: argparse.Namespace) -> int:
+    prefix, path = branch_prefix()
+    return emit({"ok": True, "prefix": prefix, "config": str(path) if path else None})
+
+
+def cmd_branch_name(args: argparse.Namespace) -> int:
+    check_key(args.jira_key)
+    slug = slugify(args.description)
+    if not slug:
+        raise Refused("the description has no letters or digits to name the branch with")
+    prefix, path = branch_prefix()
+    return emit({"ok": True, "branch": f"{prefix}{args.jira_key}-{slug}", "prefix": prefix,
+                 "config": str(path) if path else None})
+
+
+def cmd_branch_find(args: argparse.Namespace) -> int:
+    """Local branches for the ticket: ``<prefix><KEY>`` or ``<prefix><KEY>-*``.
+
+    The ``-`` matters: ``SOC-1*`` would also match ``SOC-12-…``.
+    """
+    check_key(args.jira_key)
+    repo = Path(args.repo).resolve()
+    if not repo.is_dir():
+        raise Refused(f"{args.repo}: not a directory")
+    prefix, path = branch_prefix()
+    exact = f"{prefix}{args.jira_key}"
+    out = git(repo, "branch", "--list", "--format=%(refname:short)", exact, f"{exact}-*")
+    branches = sorted({line.strip() for line in out.splitlines() if line.strip()})
+    return emit({"ok": True, "repo": str(repo), "branches": branches, "prefix": prefix,
+                 "config": str(path) if path else None})
+
+
 # -- CLI --------------------------------------------------------------------
 
 
@@ -671,6 +763,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--base", default="main",
                    help="trunk the change is compared against; origin/<base> is preferred when it exists (default: main)")
     p.set_defaults(func=cmd_logging_check)
+
+    branch_group = groups.add_parser("branch", help="the ticket's branch name (prefix from .claude/sdlc-config.json)")
+    sub = branch_group.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("prefix", help="print the configured branch prefix (default feature/)")
+    p.set_defaults(func=cmd_branch_prefix)
+    p = sub.add_parser("name", help="print the branch name for a ticket: <prefix><KEY>-<slug>")
+    p.add_argument("jira_key")
+    p.add_argument("description", help="short description, turned into a kebab-case slug")
+    p.set_defaults(func=cmd_branch_name)
+    p = sub.add_parser("find", help="list a repo's local branches for a ticket")
+    p.add_argument("repo", help="path of the git repo or worktree")
+    p.add_argument("jira_key")
+    p.set_defaults(func=cmd_branch_find)
     return parser
 
 

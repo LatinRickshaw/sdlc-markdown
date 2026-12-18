@@ -1,6 +1,6 @@
 ---
 name: 02-start-task
-description: SDLC stage 02. Set up a Jira ticket for development - cut feature/<KEY>-<desc> from the remote trunk (or a worktree) in each in-scope repo, record the branch, and move the ticket to In Progress. Writes no code.
+description: SDLC stage 02. Set up a Jira ticket for development - cut <prefix><KEY>-<desc> (prefix from .claude/sdlc-config.json, default feature/) from the remote trunk (or a worktree) in each in-scope repo, record the branch, and move the ticket to In Progress. Writes no code.
 argument-hint: <JIRA-KEY> [--worktree]
 ---
 
@@ -71,11 +71,17 @@ Report the repos in scope, and name any repos you left out.
 
 ### 4. Branch Setup (per in-scope repo)
 
-The branch name is `feature/<JIRA-KEY>-<short-kebab-description>`, e.g. `feature/SOC-4-platform-templates-optimization`. Use the **same** name in every repo.
+The branch name is `<prefix><JIRA-KEY>-<short-kebab-description>` (see "Branch Names" in `.claude/sdlc/conventions.md`). Get it once, from the ticket summary, with:
+
+```
+python3 -I .claude/sdlc/sdlc.py branch name <JIRA-KEY> "<short description>"
+```
+
+and use its `branch` value as `<branch>`, the **same** name in every repo. With the default prefix that is e.g. `feature/SOC-4-platform-templates-optimization`; in a project configured with `"branch_prefix": ""` it is `SOC-4-platform-templates-optimization`. Never type the prefix yourself.
 
 1. Find `<trunk>`: take `repos[].trunk` if recorded. Otherwise run `git -C <repo> branch -r --list 'origin/main' 'origin/master' 'origin/trunk'`.
 2. `git -C <repo> fetch origin <trunk>`.
-3. **Reuse before creating**: `git -C <repo> branch --list 'feature/<JIRA-KEY>*'` and `git -C <repo> worktree list`. If a branch or worktree for this ticket already exists (a resumed run, or a second session), use it and its exact name. Never create a second branch for the same ticket.
+3. **Reuse before creating**: `python3 -I .claude/sdlc/sdlc.py branch find <repo> <JIRA-KEY>` and `git -C <repo> worktree list`. If a branch or worktree for this ticket already exists (a resumed run, or a second session), use it and its exact name. Never create a second branch for the same ticket.
 4. Create the branch from the remote trunk:
    - **In place** (no `--worktree`): `git -C <repo> checkout -b <branch> origin/<trunk>`.
    - **Worktree** (`--worktree`): `git -C <repo> worktree add <repo>/.worktrees/<JIRA-KEY> -b <branch> origin/<trunk>`. Do not change the shell's working directory. From here on, `<repo>` for this repo means the worktree path.

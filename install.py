@@ -24,7 +24,10 @@ template to push new rules out):
    - the PreToolUse Bash hook is added once; an older command for it is
      replaced with the template's, which skips when the script is missing
    - the previous file is backed up as ``settings.json.bak-<timestamp>``
-5. Adds ``.sdlc/`` and ``.worktrees/`` to ``.gitignore`` in the target (if it is
+5. With ``--branch-prefix PREFIX``, sets ``branch_prefix`` in
+   ``<target>/.claude/sdlc-config.json`` (committed; other keys are kept).
+   Without it the file is left alone and the skills use ``feature/``.
+6. Adds ``.sdlc/`` and ``.worktrees/`` to ``.gitignore`` in the target (if it is
    a git repo) and in every immediate sub-directory that is a git repo.
 
 ``settings.local.json`` is never touched: it holds personal rules.
@@ -36,6 +39,7 @@ Exit codes: 0 success, 1 a step was skipped because of a conflict (re-run with
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import shutil
@@ -51,6 +55,7 @@ HOOK_SCRIPT = "approve-readonly-bash.py"
 SCRIPTS_SRC = REPO / ".claude" / "sdlc"
 TEMPLATE = REPO / "templates" / "project-settings.json"
 PRESETS_DIR = REPO / "templates" / "presets"
+CONFIG = Path(".claude") / "sdlc-config.json"
 GITIGNORE_ENTRIES = (".sdlc/", ".worktrees/")
 RULE_LISTS = ("allow", "ask", "deny")
 
@@ -164,6 +169,30 @@ class Installer:
             return
         self.ensure_lines(claude / ".gitignore", entries,
                           header="# Linked by sdlc-markdown/install.py; each person re-runs it to restore them.")
+
+    def install_config(self, branch_prefix: Optional[str]) -> None:
+        """Set ``branch_prefix`` in the project's committed ``.claude/sdlc-config.json``."""
+        print("Project config")
+        if branch_prefix is None:
+            self.say("skip", f"no --branch-prefix; {CONFIG} left as is (skills default to feature/)")
+            return
+        path = self.target / CONFIG
+        try:
+            config = self.load_json(path) if path.exists() else {}
+        except ValueError:
+            config = None
+        if not isinstance(config, dict):
+            self.conflict(f"{CONFIG} is not a JSON object; fix or delete it, then re-run")
+            return
+        if config.get("branch_prefix") == branch_prefix and "branch_prefix" in config:
+            self.say("ok", f"{CONFIG} already sets branch_prefix {branch_prefix!r}")
+            return
+        self.say("update", f"{CONFIG}: branch_prefix {branch_prefix!r}")
+        if self.dry_run:
+            return
+        config["branch_prefix"] = branch_prefix
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
     # -- settings -----------------------------------------------------------
 
@@ -328,6 +357,17 @@ def available_presets() -> List[str]:
     return sorted(p.stem for p in PRESETS_DIR.glob("*.json"))
 
 
+def branch_prefix_arg(value: str) -> str:
+    """Validate a prefix with the pipeline script's own rule, so the two never disagree."""
+    spec = importlib.util.spec_from_file_location("sdlc_pipeline", SCRIPTS_SRC / "sdlc.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if not module.valid_prefix(value):
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a valid branch name prefix (e.g. feature/, bugfix/, or \"\" for none)")
+    return value
+
+
 def parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Install the SDLC skills, permission hook and permission rules into a project.",
@@ -339,6 +379,9 @@ def parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
     parser.add_argument("--force", action="store_true", help="repoint symlinks that point somewhere else")
     parser.add_argument("--no-accept-edits", action="store_true",
                         help="do not set defaultMode to acceptEdits")
+    parser.add_argument("--branch-prefix", type=branch_prefix_arg, default=None, metavar="PREFIX",
+                        help="prefix of the ticket branches, written to .claude/sdlc-config.json "
+                             "(default feature/; pass \"\" for branches that start with the Jira key)")
     return parser.parse_args(argv)
 
 
@@ -360,6 +403,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     installer.install_hook()
     installer.install_scripts()
     installer.install_claude_gitignore()
+    installer.install_config(args.branch_prefix)
     installer.install_settings(args.preset, accept_edits=not args.no_accept_edits)
     installer.install_gitignores()
 

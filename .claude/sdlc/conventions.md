@@ -31,13 +31,15 @@ Use exactly these shapes. Each one matches a shipped permission rule, so any var
 
 - `<repo>` is an absolute repo or worktree path (`repos[].path`).
 - `<trunk>` is the repo's trunk branch (`repos[].trunk`: `main`, `master` or `trunk`). Never assume `main`.
-- `<branch>` is the feature branch (`repos[].branch`).
+- `<branch>` is the ticket's branch (`repos[].branch`), `<prefix><JIRA-KEY>-<desc>`. See "Branch Names" under Pipeline Facts; never type the prefix yourself.
 - Yarn flavour comes from `repos[].yarn`. Without a state file, a repo with `.yarnrc.yml` or a `packageManager: "yarn@2+"` field is berry, otherwise classic.
 
 | Action | Shape |
 | --- | --- |
 | install / build / test (yarn classic) | `yarn --cwd <repo> install --frozen-lockfile`, `yarn --cwd <repo> build`, `yarn --cwd <repo> test` |
 | install / build / test (yarn berry) | `cd <repo> && corepack yarn install --immutable`, `cd <repo> && corepack yarn build`, `cd <repo> && corepack yarn test` (never `corepack yarn --cwd`: corepack picks the yarn version from the shell cwd) |
+| name the ticket's branch | `python3 -I .claude/sdlc/sdlc.py branch name <JIRA-KEY> "<short description>"` (prints `branch`, with the project's prefix applied) |
+| find the ticket's branch | `python3 -I .claude/sdlc/sdlc.py branch find <repo> <JIRA-KEY>` (prints `branches`: local branches named `<prefix><JIRA-KEY>` or `<prefix><JIRA-KEY>-*`) |
 | create the ticket's worktree | `git -C <main-checkout> worktree add <main-checkout>/.worktrees/<JIRA-KEY> -b <branch> origin/<trunk>` |
 | first push of a branch | `git -C <repo> push -u origin <branch>` |
 | every later push | `git -C <repo> push` |
@@ -62,7 +64,15 @@ In chained mode, read these facts from `.sdlc/<JIRA-KEY>.json` instead of redisc
   - `/01-investigate-task` writes `name`, `path`, `yarn` and `trunk`, and sets the order.
   - `/02-start-task` adds `branch`. In worktree mode it also replaces `path` with the worktree path.
   - `trunk` is whichever of `main`, `master` or `trunk` exists on `origin` (`git -C <repo> branch -r --list 'origin/main' 'origin/master' 'origin/trunk'`).
-  - Without a state file, find the branch with `git -C <repo> branch --list 'feature/<JIRA-KEY>*'`. If that finds zero branches or more than one, stop and ask.
+  - Without a state file, find the branch with `python3 -I .claude/sdlc/sdlc.py branch find <repo> <JIRA-KEY>`. If `branches` has zero entries or more than one, stop and ask.
+
+### Branch Names
+
+A ticket's branch is `<prefix><JIRA-KEY>-<short-kebab-description>`, with the same name in every repo.
+
+- The prefix is `branch_prefix` in the project's committed `.claude/sdlc-config.json`. Without that file or key it is `feature/`, giving `feature/SOC-15-short-description`. A project whose branches start with the Jira key sets `{ "branch_prefix": "" }`, giving `SOC-15-short-description`.
+- Never build or match the name by hand: `sdlc.py branch name` applies the prefix, and `sdlc.py branch find` matches the key exactly (`SOC-1` never finds `SOC-12-…`).
+- After `/02-start-task` records `repos[].branch`, use that exact name; never re-derive it.
 
 ## Jira Comments
 

@@ -408,6 +408,21 @@ class RegressionTests(unittest.TestCase):
             with self.subTest(doc=name):
                 self.assertIsNone(exact.search(text))
 
+    def test_branch_names_are_never_built_or_matched_by_hand(self):
+        # The prefix is a project setting (.claude/sdlc-config.json, default feature/):
+        # skills name branches with `sdlc.py branch name` and find them with
+        # `sdlc.py branch find`, never with a hard-coded prefix or a key* glob.
+        hand = re.compile(r"branch --list '[^']*<(?:JIRA-)?KEY>|`feature/<(?:JIRA-)?KEY>-<")
+        docs = [(name, text) for name, text in self.all_docs() if name != "README"]
+        docs.append(("conventions.md", CONVENTIONS_PATH.read_text(encoding="utf-8")))
+        for name, text in docs:
+            with self.subTest(doc=name):
+                self.assertIsNone(hand.search(text))
+        self.assertIn("sdlc.py branch name <JIRA-KEY>", read(STAGES["02"]))
+        for num in ("02", "04", "05"):
+            with self.subTest(stage=num):
+                self.assertIn("sdlc.py branch find <repo> <JIRA-KEY>", read(STAGES[num]))
+
     def test_investigation_and_reconciliation_are_mandatory_everywhere(self):
         readme = (SKILLS / "README.md").read_text(encoding="utf-8")
         for needle in ("**When to Skip:**", "SKIP for:", "Skip reconciliation", "Investigation (optional)",

@@ -58,7 +58,7 @@ Merging is irreversible and visible to everyone. Run this skill only when the us
   - Options: **Merge anyway** (the audit failure is pre-existing and not caused by this PR) or **Stop** (do not merge).
   - On **Stop**, end the skill without merging or transitioning Jira.
   - On **Merge anyway**, the failing audit check is accepted for this run only, as long as the advisory set has not grown (re-check: no `new` IDs). Every other check must still pass.
-- Without a state file: find the repos and each repo's single `feature/<JIRA-KEY>*` branch the same way as `/05-create-pr` step 1. If the merge order is not obvious, ask.
+- Without a state file: find the repos and each repo's single ticket branch (`sdlc.py branch find`) the same way as `/05-create-pr` step 1. If the merge order is not obvious, ask.
 - For each repo, find the open PR with GitHub MCP `list_pull_requests`, `head: "<owner>:<branch>"` (an exact match).
 
 ### 2. PR Verification and Sibling Drift (per repo)

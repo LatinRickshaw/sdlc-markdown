@@ -169,6 +169,61 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(present.returncode, 0)
         self.assertIn('"allow"', present.stdout)
 
+    # -- branch prefix config ---------------------------------------------------
+
+    def config_path(self):
+        return self.target / ".claude" / "sdlc-config.json"
+
+    def test_no_branch_prefix_flag_writes_no_config(self):
+        self.run_install()
+        self.assertFalse(self.config_path().exists())
+
+    def test_empty_branch_prefix_is_written_and_idempotent(self):
+        code, _ = self.run_install("--branch-prefix", "")
+        self.assertEqual(code, 0)
+        first = self.config_path().read_text(encoding="utf-8")
+        self.assertEqual(json.loads(first), {"branch_prefix": ""})
+        _, out = self.run_install("--branch-prefix", "")
+        self.assertIn("already sets branch_prefix", out)
+        self.assertEqual(self.config_path().read_text(encoding="utf-8"), first)
+
+    def test_branch_prefix_keeps_other_keys(self):
+        self.config_path().parent.mkdir(parents=True)
+        self.config_path().write_text(json.dumps({"branch_prefix": "feature/", "other": 1}), encoding="utf-8")
+        self.run_install("--branch-prefix", "bugfix/")
+        self.assertEqual(json.loads(self.config_path().read_text(encoding="utf-8")),
+                         {"branch_prefix": "bugfix/", "other": 1})
+
+    def test_branch_prefix_dry_run_writes_nothing(self):
+        self.run_install("--dry-run", "--branch-prefix", "")
+        self.assertFalse(self.config_path().exists())
+
+    def test_invalid_branch_prefix_is_a_usage_error(self):
+        with self.assertRaises(SystemExit) as ctx, contextlib.redirect_stderr(io.StringIO()):
+            self.run_install("--branch-prefix", "/bad//")
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertFalse(self.config_path().exists())
+
+    def test_corrupt_config_is_a_conflict(self):
+        self.config_path().parent.mkdir(parents=True)
+        self.config_path().write_text("{nope", encoding="utf-8")
+        code, out = self.run_install("--branch-prefix", "")
+        self.assertEqual(code, 1)
+        self.assertIn("sdlc-config.json is not a JSON object", out)
+
+    def test_config_is_not_ignored_by_the_claude_gitignore(self):
+        # It must be committed so every teammate gets the same branch names.
+        repo = self.target / "proj"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(install.main([str(repo), "--branch-prefix", ""]), 0)
+        self.assertTrue((repo / ".claude" / "sdlc-config.json").is_file())
+        ignored = subprocess.run(["git", "-C", str(repo), "check-ignore", "-q", ".claude/sdlc-config.json"])
+        self.assertEqual(ignored.returncode, 1, "sdlc-config.json must not be gitignored")
+        self.assertEqual(
+            subprocess.run(["git", "-C", str(repo), "check-ignore", "-q", ".claude/sdlc"]).returncode, 0)
+
     def test_dry_run_writes_no_skills_gitignore(self):
         self.run_install("--dry-run")
         self.assertFalse((self.target / ".claude" / "skills" / ".gitignore").exists())

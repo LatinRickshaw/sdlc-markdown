@@ -48,7 +48,7 @@ It opens one PR per in-scope repo for this ticket, using the **GitHub MCP Server
 ### 1. Repos in Scope
 
 - **Chained mode:** the `repos` entries. `<repo>` is `repos[].path` (the worktree path in worktree mode), `<branch>` is `repos[].branch` and `<trunk>` is `repos[].trunk`.
-- **Standalone:** each repo where `git -C <repo> branch --list 'feature/<JIRA-KEY>*'` finds exactly one branch. That branch is `<branch>`. Find `<trunk>` as described under "Pipeline Facts" in `.claude/sdlc/conventions.md`. If a repo has more than one matching branch, stop and ask.
+- **Standalone:** each repo where `python3 -I .claude/sdlc/sdlc.py branch find <repo> <JIRA-KEY>` returns exactly one branch. That branch is `<branch>`. Find `<trunk>` as described under "Pipeline Facts" in `.claude/sdlc/conventions.md`. If a repo has more than one matching branch, stop and ask.
 - Skip repos with no branch for this ticket, and say so in the output.
 
 ### 2. Per-Repo Processing

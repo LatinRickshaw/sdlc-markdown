@@ -31,7 +31,7 @@ Every stage runs for every ticket. Depth scales with the ticket: a one-line fix 
 | --- | --- | --- | --- |
 | 00 | `/00-run-sdlc <KEY>` | Validates args, preflights Jira/GitHub/clean trees, creates the state file, starts `01` | `.sdlc/<KEY>.json` |
 | 01 | `/01-investigate-task <KEY>` | Reads the ticket and code, records repos (merge order, trunk, yarn), plans log events, lists decisions | `[sdlc KEY · 01 investigation]` Jira comment |
-| 02 | `/02-start-task <KEY> [--worktree]` | Cuts `feature/<KEY>-<desc>` from `origin/<trunk>` per in-scope repo (worktree by default under `00`), records `branch`, moves Jira to In Progress | branches/worktrees, `[… 02 started]` |
+| 02 | `/02-start-task <KEY> [--worktree]` | Cuts `<prefix><KEY>-<desc>` (`feature/` unless configured, see "Branch naming") from `origin/<trunk>` per in-scope repo (worktree by default under `00`), records `branch`, moves Jira to In Progress | branches/worktrees, `[… 02 started]` |
 | 03 | `/03-dev-execute <KEY>` | Plans, implements, tests, runs `logging check`, **commits** | committed branch, clean tree |
 | 04 | `/04-reconcile-work <KEY>` | Compares commits with the ticket's tasks and acceptance criteria; decides Ready for PR: Yes / With conditions / No | `[… 04 reconciliation]` |
 | 05 | `/05-create-pr <KEY>` | Pushes, opens (or reuses) one PR per repo using the repo's PR template, moves Jira to In Review | PRs, `[… 05 review]` |
@@ -74,7 +74,7 @@ Every stage runs for every ticket. Depth scales with the ticket: a one-line fix 
 
 ### Running stages by hand
 
-Each stage also works standalone, in order, with the same `<KEY>`. Without a state file a stage discovers the facts itself: repos from the investigation comment or the folder, the branch from `git branch --list 'feature/<KEY>*'`, and the trunk from `origin`. It then stops and names the next command instead of chaining.
+Each stage also works standalone, in order, with the same `<KEY>`. Without a state file a stage discovers the facts itself: repos from the investigation comment or the folder, the branch from `sdlc.py branch find <repo> <KEY>`, and the trunk from `origin`. It then stops and names the next command instead of chaining.
 
 ---
 
@@ -121,6 +121,7 @@ The script is safe to re-run. Run it again after changing the template or a pres
 | Option | Effect |
 | --- | --- |
 | `--preset NAME` | Also add the tooling rules in `templates/presets/NAME.json`. Repeatable. `node` covers yarn, npx, npm and `docker build`; `react-native` covers read-only `adb` device queries; `python` covers pytest, tox/nox, ruff, mypy/pyright, black/isort, pip, uv and poetry (named tools only, never `python -c` or `uv run *`). |
+| `--branch-prefix PREFIX` | Set the ticket branch prefix in `.claude/sdlc-config.json` (see "Branch naming"). `""` gives branches that start with the Jira key. Without it the file is left alone. |
 | `--dry-run` | Print what would change and write nothing. |
 | `--force` | Repoint skill or hook symlinks that currently point somewhere else. |
 | `--no-accept-edits` | Leave `defaultMode` unset, so file edits keep prompting. |
@@ -133,6 +134,22 @@ Notes:
 
 - File edits stop prompting because of `defaultMode: "acceptEdits"`. The pipeline writes a state file and many source files per run. Git, network and MCP calls follow the permission rules either way.
 - The template's MCP rules assume servers named `Atlassian` and `github`, which is how local `.mcp.json` servers are named. A project that uses the claude.ai Atlassian connector instead needs the `mcp__claude_ai_Atlassian_MCP__` prefix in its rules.
+
+### Branch naming
+
+Stage `02` names each ticket's branch `<prefix><KEY>-<short-description>`. The prefix is `feature/` unless the project sets another one in `.claude/sdlc-config.json`:
+
+```json
+{ "branch_prefix": "" }
+```
+
+| `branch_prefix` | Branch |
+| --- | --- |
+| missing (default) | `feature/SOC-15-platform-templates-optimization` |
+| `""` (e.g. Kordara) | `KOR-15-platform-templates-optimization` |
+| `"bugfix/"` | `bugfix/SOC-15-platform-templates-optimization` |
+
+Write it with `install.py <project> --branch-prefix ""`, or by hand, and commit it so every teammate cuts the same names. It sits at the project root (the folder Claude Code starts in), so one file covers every repo in a multi-repo folder. The skills never type the prefix themselves: `sdlc.py branch name` applies it, and `sdlc.py branch find` looks a ticket's branch up by its exact key (`SOC-1` never matches `SOC-12-…`). Projects without the file keep `feature/` branches, so existing installs need no change.
 
 ### Verify the install
 
@@ -197,6 +214,9 @@ The one exception to "no scripts" is the shipped, tested pipeline script below. 
 | `state halt <KEY> NN --reason "…" [--advisory-diff file]` | Marking a stage failed and the **Halted** announcement |
 | `state note <KEY> "…"` | Appending to `notes` |
 | `logging check <repo-path> [--base <trunk>]` | Spotting unstructured logging by eye: flags `console-call`, `print-call`, `interpolated-message` and `secret-field` in the lines the branch adds, and reports the repo's logger. It diffs against `origin/<trunk>` when that exists |
+| `branch prefix` | Reading the project's branch prefix (`feature/` unless `.claude/sdlc-config.json` sets one) |
+| `branch name <KEY> "<description>"` | Hand-building `<prefix><KEY>-<kebab-description>` in `02` |
+| `branch find <repo-path> <KEY>` | `git branch --list 'feature/<KEY>*'` in the standalone fallbacks; matches `<prefix><KEY>` or `<prefix><KEY>-*` only |
 | `announce "<text>"` | Each stage's spoken "finished …" line: macOS `say`, a no-op elsewhere or with `SDLC_NO_SAY=1` |
 
 The script owns `stages`, `current_stage`, `halted`, `completed_at` and `notes`. Skills edit only `repos`, `jira` and `pr_template`, with the `Edit` tool. Set `SDLC_NO_SAY=1` to silence the spoken announcements. Tests: `tests/test_sdlc_cli.py`.
@@ -291,6 +311,11 @@ A: Skills are Jira-first by design. For non-Jira projects, you'd need to adapt o
 ---
 
 ## Change Log
+
+### 2026-12-14 - Configurable Branch Prefix
+- ✅ The ticket branch prefix is a project setting, `branch_prefix` in `.claude/sdlc-config.json`. Default `feature/`, so existing projects are unchanged. `""` gives Kordara-style `<KEY>-<desc>` branches
+- ✅ Added `sdlc.py branch prefix|name|find`. `02` names branches with `branch name`, and the standalone fallbacks in `02`, `04`, `05` and `07` find them with `branch find`, which matches the key exactly (the old `'feature/SOC-1*'` glob also matched `SOC-12`)
+- ✅ Added `install.py --branch-prefix`
 
 ### 2026-11-21 - Critical Review Fixes
 - ✅ Shared rules moved into one file, `.claude/sdlc/conventions.md`. Each skill now has a short summary plus a "Read it first" instruction instead of a 28-line copy

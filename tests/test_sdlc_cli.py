@@ -382,5 +382,109 @@ class LoggingCheckTests(CliCase):
         self.run_cli("logging", "check", expect=2)
 
 
+class BranchTests(CliCase):
+    """``branch prefix|name|find``: the prefix is ``feature/`` unless the project configures one."""
+
+    def configure(self, config, where=None):
+        path = (where or self.root) / ".claude" / "sdlc-config.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(config if isinstance(config, str) else json.dumps(config), encoding="utf-8")
+        return path
+
+    def name(self, desc="Platform templates optimization", **kw):
+        return self.run_cli("branch", "name", KEY, desc, **kw)
+
+    def test_default_prefix_is_feature_without_a_config(self):
+        self.assertEqual(self.run_cli("branch", "prefix"), {"ok": True, "prefix": "feature/", "config": None})
+        self.assertEqual(self.name()["branch"], "feature/SOC-15-platform-templates-optimization")
+
+    def test_a_config_without_the_key_keeps_the_default(self):
+        self.configure({"other": 1})
+        self.assertEqual(self.name()["branch"], "feature/SOC-15-platform-templates-optimization")
+
+    def test_empty_prefix_starts_the_branch_with_the_key(self):
+        path = self.configure({"branch_prefix": ""})
+        out = self.name()
+        self.assertEqual(out["branch"], "SOC-15-platform-templates-optimization")
+        self.assertEqual((out["prefix"], out["config"]), ("", str(path)))
+
+    def test_custom_prefixes(self):
+        for prefix in ("bugfix/", "team/feat/", "kor-", "x"):
+            with self.subTest(prefix=prefix):
+                self.configure({"branch_prefix": prefix})
+                self.assertEqual(self.name("Fix it")["branch"], f"{prefix}SOC-15-fix-it")
+
+    def test_invalid_prefix_is_refused(self):
+        for prefix in ("/feature/", "-x/", "a//b/", "a..b/", "has space/", "a~b/", "a.", 7, None):
+            with self.subTest(prefix=prefix):
+                self.configure({"branch_prefix": prefix})
+                out = self.name(expect=1)
+                self.assertIn("branch_prefix", out["reason"])
+        self.configure("{not json")
+        self.assertIn("not a JSON object", self.name(expect=1)["reason"])
+
+    def test_config_is_found_from_below_but_never_above_the_project_root(self):
+        self.configure({"branch_prefix": ""})
+        sub = self.root / "api" / ".worktrees" / KEY
+        sub.mkdir(parents=True)
+        self.assertEqual(self.name(cwd=sub)["prefix"], "")
+        inner = self.root / "inner"
+        inner.mkdir()
+        self.env["CLAUDE_PROJECT_DIR"] = str(inner)
+        self.assertEqual(self.name(cwd=inner)["prefix"], "feature/")
+
+    def test_slug_edge_cases(self):
+        cases = {
+            "  Add CSV   export!! (v2) ": "add-csv-export-v2",
+            "Ünïcode & symbols — ok": "n-code-symbols-ok",
+            "word " * 30: ("word-" * 10).rstrip("-"),
+            "a" * 80: "a" * 50,
+        }
+        for desc, slug in cases.items():
+            with self.subTest(desc=desc):
+                self.assertEqual(self.name(desc)["branch"], f"feature/SOC-15-{slug}")
+        self.assertIn("no letters or digits", self.name("!!!", expect=1)["reason"])
+        self.run_cli("branch", "name", "soc15", "x", expect=1)
+
+    def make_repo(self, branches):
+        repo = self.root / "app"
+        repo.mkdir()
+        env = {**self.env, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
+               "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(repo), *args], env=env, check=True, capture_output=True)
+
+        git("init", "-q", "-b", "main")
+        git("commit", "-q", "--allow-empty", "-m", "base")
+        for branch in branches:
+            git("branch", branch)
+        return repo
+
+    def find(self, repo, key):
+        return self.run_cli("branch", "find", str(repo), key)["branches"]
+
+    BRANCHES = ["feature/SOC-1", "feature/SOC-1-a", "feature/SOC-12-b", "feature/SOC-10-c",
+                "SOC-1-d", "SOC-12-e", "SOC-1", "bugfix/SOC-1-f", "xSOC-1-g"]
+
+    def test_find_matches_the_key_exactly_with_the_default_prefix(self):
+        repo = self.make_repo(self.BRANCHES)
+        self.assertEqual(self.find(repo, "SOC-1"), ["feature/SOC-1", "feature/SOC-1-a"])
+        self.assertEqual(self.find(repo, "SOC-12"), ["feature/SOC-12-b"])
+        self.assertEqual(self.find(repo, "SOC-2"), [])
+
+    def test_find_with_an_empty_prefix(self):
+        self.configure({"branch_prefix": ""})
+        repo = self.make_repo(self.BRANCHES)
+        self.assertEqual(self.find(repo, "SOC-1"), ["SOC-1", "SOC-1-d"])
+        self.assertEqual(self.find(repo, "SOC-12"), ["SOC-12-e"])
+
+    def test_find_refuses_bad_inputs(self):
+        self.run_cli("branch", "find", str(self.root / "missing"), KEY, expect=1)
+        self.run_cli("branch", "find", str(self.root), "soc", expect=1)
+        self.run_cli("branch", "find", str(self.root), KEY, expect=1)  # not a git repo
+
+
 if __name__ == "__main__":
     unittest.main()
